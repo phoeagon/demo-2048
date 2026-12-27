@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "game2048"
+version = "0.1.0"
+description = "Faithful Python implementation of https://2048.io/ designed for neural network training."
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+numpy = ["numpy>=1.21"]
+train = ["torch>=2.0", "numpy>=1.21"]
+
+[project.scripts]
+game2048 = "game2048.cli:main"
+game2048-train = "game2048.nn.train:main"
+
+[tool.setuptools.packages.find]
+include = ["game2048*"]
