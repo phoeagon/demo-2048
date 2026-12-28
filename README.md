@@ -107,6 +107,33 @@ Runs the same local `float16` neural network directly on `https://2048.io/` with
 2. Click **Load unpacked** → select `chrome_extension/`
 3. Open or **refresh** [https://2048.io/](https://2048.io/)
 
+## Repository Layout
+
+```text
+.
+├── .github/workflows/
+│   ├── ci.yml                # Python 3.9/3.11 tests + Node JS syntax check
+│   └── pages.yml             # Automatic GitHub Pages deployment for docs/
+├── game2048/
+│   ├── engine.py             # Faithful 2048.io game rules & expectimax helpers
+│   ├── env.py                # Gymnasium-style Env2048 & VectorEnv2048
+│   ├── cli.py                # Terminal game (Arrows / WASD / hjkl)
+│   └── nn/                   # Board2048Net, Afterstate Double-TD, D4 symmetry, fp16 exporter
+├── docs/                     # GitHub Pages site (relative paths, zero backend)
+│   ├── index.html            # Default clean 2048 demo (Balanced 2/4 only)
+│   ├── lab.html              # Full AI & Spawn Customization Lab
+│   ├── css/style.css
+│   ├── js/                   # Web Worker, game engine, inference, UI controllers
+│   ├── model/                # Exported 1M-step float16 weights (2.42 MB)
+│   └── favicon.png
+├── chrome_extension/         # Manifest V3 extension for https://2048.io/
+│   ├── manifest.json
+│   ├── icons/
+│   ├── model/                # Exported 1M-step float16 weights (2.42 MB)
+│   └── src/                  # Service worker, page_hook.js, Shadow DOM panel, popup
+└── tests/                    # Engine, env, 2048.io parity, NN, extension & docs tests
+```
+
 ## Running Tests
 
 ```bash

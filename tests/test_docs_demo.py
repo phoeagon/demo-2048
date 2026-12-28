@@ -19,6 +19,7 @@ class TestDocsDemo(unittest.TestCase):
     def test_docs_files_and_model_parity(self) -> None:
         required = [
             DOCS_DIR / ".nojekyll",
+            DOCS_DIR / "favicon.png",
             DOCS_DIR / "index.html",
             DOCS_DIR / "lab.html",
             DOCS_DIR / "css" / "style.css",
