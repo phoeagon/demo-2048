@@ -112,7 +112,7 @@ Runs the same local `float16` neural network directly on `https://2048.io/` with
 ```text
 .
 ├── .github/workflows/
-│   ├── ci.yml                # Python 3.9/3.11 tests + Node JS syntax check
+│   ├── ci.yml                # Python 3.11/3.12 tests + Node JS syntax check
 │   └── pages.yml             # Automatic GitHub Pages deployment for docs/
 ├── game2048/
 │   ├── engine.py             # Faithful 2048.io game rules & expectimax helpers
