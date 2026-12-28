@@ -190,6 +190,159 @@ class TestDocsDemo(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
             self.assertIn("TRACE_OK 52", proc.stdout)
 
+    def test_single_flight_precompute_and_select_blur(self) -> None:
+        app_lab = (DOCS_DIR / "js" / "app_lab.js").read_text(encoding="utf-8")
+        app_default = (DOCS_DIR / "js" / "app_default.js").read_text(encoding="utf-8")
+        content_js = (EXT_DIR / "src" / "content.js").read_text(encoding="utf-8")
+        bg_js = (EXT_DIR / "src" / "background.js").read_text(encoding="utf-8")
+
+        for name, src in (("app_lab.js", app_lab), ("app_default.js", app_default)):
+            self.assertNotIn("PRECOMPUTE_SPAWNS", src, f"{name} should not queue unbounded PRECOMPUTE_SPAWNS")
+            self.assertIn('type: "CHOOSE_SPAWN"', src, f"{name} should use single-direction CHOOSE_SPAWN")
+            self.assertIn("precomputeInFlight", src, f"{name} should gate precompute single-in-flight")
+            self.assertIn("urgentSpawnPending", src, f"{name} should prioritize urgent async spawn")
+
+        self.assertIn("elMode.blur()", app_lab)
+        self.assertIn("elHijack.blur()", app_lab)
+        self.assertIn("snapshotBalanceState()", app_lab)
+        self.assertIn("await game.whenIdle()", app_lab)
+
+        self.assertNotIn("PRECOMPUTE_SPAWNS", content_js)
+        self.assertIn('type: "CHOOSE_SPAWN_FOR_ACTION"', content_js)
+        self.assertIn("precomputeInFlight", content_js)
+        self.assertIn("elMode.blur()", content_js)
+        self.assertIn("elHijack.blur()", content_js)
+        self.assertIn('msg.type === "CHOOSE_SPAWN_FOR_ACTION"', bg_js)
+
+    @unittest.skipUnless(JSC_BIN.exists(), "macOS JavaScriptCore CLI (jsc) not available")
+    def test_game_ui_async_spawn_queue_and_restart_cancel(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            driver = Path(tmpdir) / "async_ui_check.js"
+            driver.write_text(
+                f"""
+                const makeEl = (id) => {{
+                  const children = [];
+                  return {{
+                    id: id || "",
+                    className: "",
+                    textContent: "",
+                    innerHTML: "",
+                    style: {{}},
+                    offsetWidth: 0,
+                    children: children,
+                    appendChild(c) {{ children.push(c); return c; }},
+                    querySelector() {{ return null; }},
+                    addEventListener() {{}},
+                    remove() {{}},
+                  }};
+                }};
+                const els = {{}};
+                for (const id of [
+                  "tile-layer", "score", "score-box", "best-score",
+                  "game-overlay", "overlay-text", "btn-keep-playing",
+                  "btn-retry", "btn-new-game", "board-container"
+                ]) els[id] = makeEl(id);
+                globalThis.document = {{
+                  getElementById: (id) => els[id] || null,
+                  createElement: (tag) => makeEl(tag),
+                  createDocumentFragment: () => makeEl("frag"),
+                  addEventListener() {{}},
+                }};
+                globalThis.localStorage = {{
+                  _m: new Map(),
+                  getItem(k) {{ return this._m.has(k) ? this._m.get(k) : null; }},
+                  setItem(k, v) {{ this._m.set(k, String(v)); }},
+                  removeItem(k) {{ this._m.delete(k); }},
+                }};
+
+                load({json.dumps(str(DOCS_DIR / 'js' / 'game_logic.js'))});
+                load({json.dumps(str(DOCS_DIR / 'js' / 'game_ui.js'))});
+
+                const deferreds = [];
+                const spawnedLog = [];
+                const afterLog = [];
+                let idleFired = false;
+
+                const game = new Game2048UI({{
+                  storagePrefix: "test_async_",
+                  onResolveSpawn: () => new Promise((resolve) => deferreds.push(resolve)),
+                  onSpawned: (sp) => spawnedLog.push(sp),
+                  onAfterMove: (info) => afterLog.push(info),
+                }});
+
+                game.board = [
+                  [2, 0, 0, 0],
+                  [0, 0, 0, 0],
+                  [0, 0, 0, 0],
+                  [0, 0, 0, 0],
+                ];
+                game.over = false;
+                game.won = false;
+                game.keepPlaying = false;
+
+                // 1) First move triggers async spawn, immediately slides, sets pendingMove
+                const r1 = game.move(1, {{ fromUser: true }}); // RIGHT
+                if (!r1.moved || !r1.pending || !game.pendingMove) {{
+                  throw new Error("Expected pending async move: " + JSON.stringify(r1));
+                }}
+                if (game.board[0][3] !== 2) throw new Error("Expected tile to have slid right");
+                if (deferreds.length !== 1) throw new Error("Expected 1 deferred spawn");
+
+                game.whenIdle().then(() => {{ idleFired = true; }});
+
+                // 2) Second user move while pending is queued (keep latest only)
+                const r2 = game.move(0, {{ fromUser: true }}); // UP (will be overwritten)
+                const r3 = game.move(2, {{ fromUser: true }}); // DOWN
+                if (!r2.queued || !r3.queued || game.queuedUserAction !== 2) {{
+                  throw new Error("Expected latest user action (DOWN=2) queued");
+                }}
+
+                // Resolve first async spawn -> places 4 @ (0,0), fires callbacks, replays queued DOWN
+                deferreds[0]({{ row: 0, col: 0, value: 4, source: "nn" }});
+
+                // Drain microtasks via chained Promise, then assert state & test restart cancel
+                Promise.resolve().then(() => Promise.resolve()).then(() => {{
+                  if (!idleFired) throw new Error("Expected whenIdle to resolve");
+                  if (spawnedLog.length !== 1 || spawnedLog[0].value !== 4 || spawnedLog[0].source !== "nn") {{
+                    throw new Error("Unexpected spawnedLog: " + JSON.stringify(spawnedLog));
+                  }}
+                  if (afterLog.length !== 1 || afterLog[0].action !== 1) {{
+                    throw new Error("Unexpected afterLog: " + JSON.stringify(afterLog));
+                  }}
+                  if (!game.pendingMove || deferreds.length !== 2) {{
+                    throw new Error("Expected queued DOWN move to start second async spawn");
+                  }}
+                  if (game.board[3][0] !== 4 || game.board[3][3] !== 2) {{
+                    throw new Error("Expected queued DOWN to slide both tiles down: " + JSON.stringify(game.board));
+                  }}
+
+                  // 3) Restart mid-flight cancels the stale pending spawn
+                  game.restart(true);
+                  if (game.pendingMove || game.queuedUserAction !== null) {{
+                    throw new Error("Expected restart to clear pendingMove and queue");
+                  }}
+                  deferreds[1]({{ row: 1, col: 1, value: 128, source: "stale" }});
+                  return Promise.resolve().then(() => Promise.resolve());
+                }}).then(() => {{
+                  if (spawnedLog.length !== 1 || afterLog.length !== 1) {{
+                    throw new Error("Stale spawn should have been ignored after restart");
+                  }}
+                  for (let r = 0; r < 4; r++) {{
+                    for (let c = 0; c < 4; c++) {{
+                      if (game.board[r][c] === 128) throw new Error("Stale tile leaked onto restarted board");
+                    }}
+                  }}
+                  print("ASYNC_UI_OK");
+                }}).catch((err) => {{
+                  print("ASYNC_UI_ERR: " + err.message);
+                }});
+                """,
+                encoding="utf-8",
+            )
+            proc = subprocess.run([str(JSC_BIN), str(driver)], capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+            self.assertIn("ASYNC_UI_OK", proc.stdout, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

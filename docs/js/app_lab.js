@@ -25,10 +25,14 @@
     lastResult: null,
     statusText: "Loading neural net...",
     modelInfo: null,
-    precomputeSeq: 0,
   };
 
   const precomputedPlans = new Map();
+  let precomputeGen = 0;
+  let precomputeInFlight = false;
+  let precomputeTasks = [];
+  let precomputeSnapshot = null;
+  let urgentSpawnPending = false;
   let msgSeq = 0;
   const pending = new Map();
   const worker = new Worker("./js/worker.js");
@@ -175,10 +179,26 @@
     }
   }
 
+  function snapshotBalanceState() {
+    return {
+      totalSpawns: state.balanceState.totalSpawns,
+      countFours: state.balanceState.countFours,
+      counts: Object.assign({}, state.balanceState.counts),
+      credits: Object.assign({}, state.balanceState.credits),
+    };
+  }
+
+  function cancelPrecompute() {
+    precomputeGen++;
+    precomputeTasks = [];
+    precomputeSnapshot = null;
+    precomputedPlans.clear();
+  }
+
   function resetBalance() {
     state.balanceState = { totalSpawns: 0, countFours: 0, counts: {}, credits: {} };
     state.lastSpawn = null;
-    precomputedPlans.clear();
+    cancelPrecompute();
   }
 
   function scaledSpawnDistribution(maxTile) {
@@ -268,31 +288,82 @@
     return { row: empty[0][0], col: empty[0][1], value: val, source: "fallback" };
   }
 
-  async function precomputeForManual() {
-    if (!state.workerReady || state.hijackMode === "off" || state.running !== null || game.isTerminated()) {
+  function pumpPrecompute() {
+    if (
+      precomputeInFlight ||
+      urgentSpawnPending ||
+      !state.workerReady ||
+      state.hijackMode === "off" ||
+      state.running !== null ||
+      precomputeTasks.length === 0 ||
+      !precomputeSnapshot
+    ) {
       return;
     }
-    const seq = ++state.precomputeSeq;
-    try {
-      const resp = await callWorker({
-        type: "PRECOMPUTE_SPAWNS",
-        board: game.board,
-        hijackMode: state.hijackMode,
-        balanceState: {
-          totalSpawns: state.balanceState.totalSpawns,
-          countFours: state.balanceState.countFours,
-          counts: Object.assign({}, state.balanceState.counts),
-          credits: Object.assign({}, state.balanceState.credits),
-        },
+    const task = precomputeTasks.shift();
+    const gen = precomputeGen;
+    const snap = precomputeSnapshot;
+    precomputeInFlight = true;
+    callWorker({
+      type: "CHOOSE_SPAWN",
+      afterBoard: task.afterBoard,
+      hijackMode: snap.hijackMode,
+      balanceState: snap.balanceState,
+    })
+      .then((resp) => {
+        if (gen !== precomputeGen || state.hijackMode === "off") return;
+        if (resp && resp.spawnPlan) {
+          precomputedPlans.set(task.key, resp.spawnPlan);
+        }
+      })
+      .catch((err) => {
+        if (typeof console !== "undefined" && console.warn) {
+          console.warn("Precompute spawn failed:", err);
+        }
+      })
+      .finally(() => {
+        precomputeInFlight = false;
+        if (precomputeTasks.length > 0 && !urgentSpawnPending) {
+          pumpPrecompute();
+        }
       });
-      if (seq !== state.precomputeSeq || state.hijackMode === "off") return;
-      precomputedPlans.clear();
-      const plans = resp.plans || {};
-      const keys = Object.keys(plans);
-      for (let i = 0; i < keys.length; i++) {
-        precomputedPlans.set(keys[i], plans[keys[i]]);
-      }
-    } catch (_err) {}
+  }
+
+  function precomputeForManual(preferredAction) {
+    if (
+      !state.workerReady ||
+      state.hijackMode === "off" ||
+      state.running !== null ||
+      game.isTerminated() ||
+      game.pendingMove
+    ) {
+      cancelPrecompute();
+      return;
+    }
+    cancelPrecompute();
+    const order = [];
+    if (typeof preferredAction === "number" && preferredAction >= 0 && preferredAction < 4) {
+      order.push(preferredAction);
+    }
+    for (let a = 0; a < 4; a++) {
+      if (a !== preferredAction) order.push(a);
+    }
+    const seen = new Set();
+    const tasks = [];
+    for (let i = 0; i < order.length; i++) {
+      const res = Logic.slideBoard(game.board, order[i]);
+      if (!res.moved) continue;
+      const key = Logic.boardKey(res.board);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      tasks.push({ key: key, afterBoard: res.board });
+    }
+    precomputeTasks = tasks;
+    precomputeSnapshot = {
+      hijackMode: state.hijackMode,
+      balanceState: snapshotBalanceState(),
+    };
+    pumpPrecompute();
   }
 
   const game = new window.Game2048UI({
@@ -304,6 +375,25 @@
         const plan = precomputedPlans.get(key);
         precomputedPlans.delete(key);
         return plan;
+      }
+      if (state.workerReady) {
+        cancelPrecompute();
+        urgentSpawnPending = true;
+        const modeSnap = state.hijackMode;
+        const balSnap = snapshotBalanceState();
+        const boardCopy = Logic.cloneBoard(afterBoard);
+        return callWorker({
+          type: "CHOOSE_SPAWN",
+          afterBoard: boardCopy,
+          hijackMode: modeSnap,
+          balanceState: balSnap,
+        })
+          .then((resp) => (resp && resp.spawnPlan ? resp.spawnPlan : fallbackSpawn(boardCopy)))
+          .catch(() => fallbackSpawn(boardCopy))
+          .finally(() => {
+            urgentSpawnPending = false;
+            pumpPrecompute();
+          });
       }
       return fallbackSpawn(afterBoard);
     },
@@ -334,8 +424,8 @@
       renderPanel();
     },
     onAfterMove: (info) => {
-      if (info.fromUser && !info.over) {
-        precomputeForManual();
+      if (!info.over && state.running === null && state.hijackMode !== "off") {
+        precomputeForManual(info.action);
       }
     },
     onRestart: (isUser) => {
@@ -358,6 +448,9 @@
     state.burstTotal = 0;
     if (msg) state.statusText = msg;
     renderPanel();
+    if (state.workerReady && state.hijackMode !== "off" && !game.isTerminated() && !game.pendingMove) {
+      precomputeForManual();
+    }
   }
 
   async function executeAIStep(expectedRunId) {
@@ -366,6 +459,8 @@
       renderPanel();
       return false;
     }
+    await game.whenIdle();
+    if (expectedRunId !== state.runId) return false;
     if (game.won && !game.keepPlaying) {
       if (state.autoContinue) {
         game.continuePlaying();
@@ -390,10 +485,7 @@
       board: game.board,
       mode: state.mode,
       hijackMode: state.hijackMode,
-      balanceState: {
-        totalSpawns: state.balanceState.totalSpawns,
-        countFours: state.balanceState.countFours,
-      },
+      balanceState: snapshotBalanceState(),
     });
     if (expectedRunId !== state.runId) return false;
     const res = resp.result;
@@ -431,6 +523,7 @@
 
   async function doStepOnce() {
     if (state.running !== null) stopRunner("Paused");
+    cancelPrecompute();
     const id = ++state.runId;
     await executeAIStep(id);
   }
@@ -438,7 +531,10 @@
   async function doHint() {
     if (!state.workerReady || game.isTerminated()) return;
     stopRunner("Thinking...");
+    cancelPrecompute();
     const id = state.runId;
+    await game.whenIdle();
+    if (id !== state.runId) return;
     const resp = await callWorker({ type: "PREDICT", board: game.board, mode: state.mode });
     if (id !== state.runId) return;
     state.lastResult = resp.result;
@@ -448,6 +544,9 @@
         ? "Hint: " + ARROWS[r.action] + " " + NAMES[r.action] + " (" + r.elapsedMs.toFixed(1) + " ms)"
         : "No legal moves";
     renderPanel();
+    if (state.hijackMode !== "off" && !game.isTerminated() && !game.pendingMove) {
+      precomputeForManual();
+    }
   }
 
   async function startRunner(kind, burstCount) {
@@ -455,6 +554,7 @@
       stopRunner("Paused");
       return;
     }
+    cancelPrecompute();
     const id = ++state.runId;
     state.running = kind;
     state.burstTotal = kind === "burst" ? burstCount : 0;
@@ -506,12 +606,14 @@
   elMode.addEventListener("change", () => {
     state.mode = elMode.value;
     state.statusText = "Search: " + elMode.options[elMode.selectedIndex].text;
+    elMode.blur();
     renderPanel();
   });
   elHijack.addEventListener("change", () => {
     state.hijackMode = elHijack.value;
     resetBalance();
     state.statusText = "Spawn: " + elHijack.options[elHijack.selectedIndex].text;
+    elHijack.blur();
     renderPanel();
     if (state.hijackMode !== "off") precomputeForManual();
   });

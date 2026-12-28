@@ -87,6 +87,38 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === "CHOOSE_SPAWN_FOR_ACTION") {
+    getModel()
+      .then(({ meta, net }) => {
+        if (!msg.hijackMode || msg.hijackMode === "off") {
+          sendResponse({ ok: true, moved: false, spawnPlan: null });
+          return;
+        }
+        const after = globalThis.Game2048Logic.slideBoard(msg.board, msg.action);
+        if (!after.moved) {
+          sendResponse({ ok: true, moved: false, spawnPlan: null });
+          return;
+        }
+        const boardKey = globalThis.Game2048Logic.boardKey(after.board);
+        const spawnPlan = net.chooseSpawn(after.board, {
+          mode: msg.hijackMode,
+          gamma: meta.gamma,
+          rewardScale: meta.reward_scale,
+          balanceState: msg.balanceState,
+        });
+        sendResponse({
+          ok: true,
+          moved: true,
+          boardKey: boardKey,
+          spawnPlan: spawnPlan,
+        });
+      })
+      .catch((err) => {
+        sendResponse({ ok: false, error: String(err && err.message ? err.message : err) });
+      });
+    return true;
+  }
+
   if (msg.type === "PRECOMPUTE_SPAWNS") {
     getModel()
       .then(({ meta, net }) => {

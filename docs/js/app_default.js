@@ -11,7 +11,11 @@
   const precomputedPlans = new Map();
   let workerReady = false;
   let msgSeq = 0;
-  let precomputeSeq = 0;
+  let precomputeGen = 0;
+  let precomputeInFlight = false;
+  let precomputeTasks = [];
+  let precomputeSnapshot = null;
+  let urgentSpawnPending = false;
   const pending = new Map();
 
   let worker = null;
@@ -67,27 +71,82 @@
     return { row: bestCell[0], col: bestCell[1], value: val, source: "fallback" };
   }
 
-  async function precomputeNextSpawns(board) {
-    if (!workerReady || !worker) return;
-    const seq = ++precomputeSeq;
-    try {
-      const resp = await callWorker({
-        type: "PRECOMPUTE_SPAWNS",
-        board: board,
-        hijackMode: HIJACK_MODE,
-        balanceState: {
-          totalSpawns: balanceState.totalSpawns,
-          countFours: balanceState.countFours,
-        },
+  function cancelPrecompute() {
+    precomputeGen++;
+    precomputeTasks = [];
+    precomputeSnapshot = null;
+    precomputedPlans.clear();
+  }
+
+  function pumpPrecompute() {
+    if (
+      precomputeInFlight ||
+      urgentSpawnPending ||
+      !workerReady ||
+      !worker ||
+      precomputeTasks.length === 0 ||
+      !precomputeSnapshot
+    ) {
+      return;
+    }
+    const task = precomputeTasks.shift();
+    const gen = precomputeGen;
+    const snap = precomputeSnapshot;
+    precomputeInFlight = true;
+    callWorker({
+      type: "CHOOSE_SPAWN",
+      afterBoard: task.afterBoard,
+      hijackMode: HIJACK_MODE,
+      balanceState: snap,
+    })
+      .then((resp) => {
+        if (gen !== precomputeGen) return;
+        if (resp && resp.spawnPlan) {
+          precomputedPlans.set(task.key, resp.spawnPlan);
+        }
+      })
+      .catch((err) => {
+        if (typeof console !== "undefined" && console.warn) {
+          console.warn("Precompute spawn failed:", err);
+        }
+      })
+      .finally(() => {
+        precomputeInFlight = false;
+        if (precomputeTasks.length > 0 && !urgentSpawnPending) {
+          pumpPrecompute();
+        }
       });
-      if (seq !== precomputeSeq) return;
-      precomputedPlans.clear();
-      const plans = resp.plans || {};
-      const keys = Object.keys(plans);
-      for (let i = 0; i < keys.length; i++) {
-        precomputedPlans.set(keys[i], plans[keys[i]]);
-      }
-    } catch (_err) {}
+  }
+
+  function precomputeNextSpawns(board, preferredAction) {
+    if (!workerReady || !worker || game.isTerminated() || game.pendingMove) {
+      cancelPrecompute();
+      return;
+    }
+    cancelPrecompute();
+    const order = [];
+    if (typeof preferredAction === "number" && preferredAction >= 0 && preferredAction < 4) {
+      order.push(preferredAction);
+    }
+    for (let a = 0; a < 4; a++) {
+      if (a !== preferredAction) order.push(a);
+    }
+    const seen = new Set();
+    const tasks = [];
+    for (let i = 0; i < order.length; i++) {
+      const res = Logic.slideBoard(board, order[i]);
+      if (!res.moved) continue;
+      const key = Logic.boardKey(res.board);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      tasks.push({ key: key, afterBoard: res.board });
+    }
+    precomputeTasks = tasks;
+    precomputeSnapshot = {
+      totalSpawns: balanceState.totalSpawns,
+      countFours: balanceState.countFours,
+    };
+    pumpPrecompute();
   }
 
   const game = new window.Game2048UI({
@@ -99,6 +158,27 @@
         precomputedPlans.delete(key);
         return plan;
       }
+      if (workerReady && worker) {
+        cancelPrecompute();
+        urgentSpawnPending = true;
+        const balSnap = {
+          totalSpawns: balanceState.totalSpawns,
+          countFours: balanceState.countFours,
+        };
+        const boardCopy = Logic.cloneBoard(afterBoard);
+        return callWorker({
+          type: "CHOOSE_SPAWN",
+          afterBoard: boardCopy,
+          hijackMode: HIJACK_MODE,
+          balanceState: balSnap,
+        })
+          .then((resp) => (resp && resp.spawnPlan ? resp.spawnPlan : fallbackBalancedSpawn(boardCopy)))
+          .catch(() => fallbackBalancedSpawn(boardCopy))
+          .finally(() => {
+            urgentSpawnPending = false;
+            pumpPrecompute();
+          });
+      }
       return fallbackBalancedSpawn(afterBoard);
     },
     onSpawned: (sp) => {
@@ -106,12 +186,12 @@
       if (sp.value === 4) balanceState.countFours++;
     },
     onAfterMove: (info) => {
-      if (!info.over) precomputeNextSpawns(info.board);
+      if (!info.over) precomputeNextSpawns(info.board, info.action);
     },
     onRestart: () => {
       balanceState.totalSpawns = 0;
       balanceState.countFours = 0;
-      precomputedPlans.clear();
+      cancelPrecompute();
       precomputeNextSpawns(game.board);
     },
   });

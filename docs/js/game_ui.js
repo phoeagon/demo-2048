@@ -187,6 +187,10 @@
       this.won = false;
       this.keepPlaying = false;
       this.over = false;
+      this.pendingMove = false;
+      this.queuedUserAction = null;
+      this._moveToken = 0;
+      this._idleWaiters = [];
 
       if (!this._loadState()) {
         this._initFresh();
@@ -278,6 +282,65 @@
       } catch (_err) {}
     }
 
+    _resolveIdle() {
+      if (!this._idleWaiters.length) return;
+      const waiters = this._idleWaiters;
+      this._idleWaiters = [];
+      for (let i = 0; i < waiters.length; i++) waiters[i]();
+    }
+
+    whenIdle() {
+      if (!this.pendingMove) return Promise.resolve();
+      return new Promise((resolve) => {
+        this._idleWaiters.push(resolve);
+      });
+    }
+
+    _validateSpawn(spawn) {
+      if (
+        !spawn ||
+        spawn.row < 0 ||
+        spawn.row > 3 ||
+        spawn.col < 0 ||
+        spawn.col > 3 ||
+        this.board[spawn.row][spawn.col] !== 0 ||
+        !(spawn.value > 0)
+      ) {
+        return randomFairSpawn(this.board);
+      }
+      return spawn;
+    }
+
+    _createTileEl(val, row, col, extraClass) {
+      const tile = document.createElement("div");
+      const classes = ["tile", "tile-" + val];
+      if (val > 2048) classes.push("tile-super");
+      if (extraClass) classes.push(extraClass);
+      tile.className = classes.join(" ");
+      tile.style.transform = posTransform(row, col);
+
+      const inner = document.createElement("div");
+      inner.className = "tile-inner";
+      inner.textContent = String(val);
+      tile.appendChild(inner);
+      return tile;
+    }
+
+    _updateOverlay() {
+      if (!this.overlayEl || !this.overlayTextEl) return;
+      if (this.over) {
+        this.overlayEl.className = "game-overlay visible";
+        this.overlayTextEl.textContent = "Game Over";
+        if (this.keepBtnEl) this.keepBtnEl.style.display = "none";
+      } else if (this.won && !this.keepPlaying) {
+        this.overlayEl.className = "game-overlay visible won";
+        this.overlayTextEl.textContent = "You Win!";
+        if (this.keepBtnEl) this.keepBtnEl.style.display = "";
+      } else {
+        this.overlayEl.className = "game-overlay";
+      }
+    }
+
     isTerminated() {
       return this.over || (this.won && !this.keepPlaying);
     }
@@ -289,6 +352,10 @@
     }
 
     restart(isUser) {
+      this._moveToken++;
+      this.pendingMove = false;
+      this.queuedUserAction = null;
+      this._resolveIdle();
       this._initFresh();
       this.render({ gained: 0, spawned: null });
       if (this.onRestart) this.onRestart(Boolean(isUser));
@@ -297,6 +364,13 @@
     move(action, options) {
       const opts = options || {};
       if (this.isTerminated()) return { moved: false };
+      if (this.pendingMove) {
+        if (opts.fromUser) {
+          this.queuedUserAction = action;
+          return { moved: false, queued: true };
+        }
+        return { moved: false, pending: true };
+      }
       const after = slideWithTrace(this.board, action);
       if (!after.moved) return { moved: false };
 
@@ -310,20 +384,76 @@
       const prevWon = this.won;
       if (after.wonHit) this.won = true;
 
-      let spawn = opts.explicitSpawn || null;
-      if (!spawn && this.onResolveSpawn) {
-        spawn = this.onResolveSpawn(this.board);
+      let spawnOrPromise = opts.explicitSpawn || null;
+      if (!spawnOrPromise && this.onResolveSpawn) {
+        spawnOrPromise = this.onResolveSpawn(this.board);
       }
-      if (
-        !spawn ||
-        spawn.row < 0 ||
-        spawn.row > 3 ||
-        spawn.col < 0 ||
-        spawn.col > 3 ||
-        this.board[spawn.row][spawn.col] !== 0
-      ) {
-        spawn = randomFairSpawn(this.board);
+
+      if (spawnOrPromise && typeof spawnOrPromise.then === "function") {
+        this.pendingMove = true;
+        const token = ++this._moveToken;
+        const fromUser = Boolean(opts.fromUser);
+        this.render({
+          gained: after.gained,
+          spawned: null,
+          tiles: after.tiles,
+          suppressOverlay: true,
+        });
+
+        Promise.resolve(spawnOrPromise)
+          .catch(() => null)
+          .then((resolved) => {
+            if (token !== this._moveToken) return;
+            const spawn = this._validateSpawn(resolved);
+            if (spawn) {
+              this.board[spawn.row][spawn.col] = spawn.value;
+              if (spawn.value > this.maxTile) this.maxTile = spawn.value;
+              if (this.onSpawned) this.onSpawned(spawn);
+            }
+            if (!hasMovesAvailable(this.board)) {
+              this.over = true;
+            }
+            this._saveState();
+            if (spawn && this.tileLayer) {
+              this.tileLayer.appendChild(
+                this._createTileEl(spawn.value, spawn.row, spawn.col, "tile-new-async")
+              );
+            }
+            this._updateOverlay();
+            this.pendingMove = false;
+            this._resolveIdle();
+            if (this.onAfterMove) {
+              this.onAfterMove({
+                action: action,
+                board: this.board,
+                score: this.score,
+                gained: after.gained,
+                won: this.won,
+                justWon: this.won && !prevWon,
+                over: this.over,
+                spawn: spawn,
+                fromUser: fromUser,
+              });
+            }
+            if (this.queuedUserAction !== null && !this.isTerminated()) {
+              const nextAct = this.queuedUserAction;
+              this.queuedUserAction = null;
+              this.move(nextAct, { fromUser: true });
+            }
+          });
+
+        return {
+          moved: true,
+          pending: true,
+          gained: after.gained,
+          won: this.won,
+          justWon: this.won && !prevWon,
+          over: false,
+          spawn: null,
+        };
       }
+
+      const spawn = this._validateSpawn(spawnOrPromise);
 
       if (spawn) {
         this.board[spawn.row][spawn.col] = spawn.value;
@@ -379,36 +509,21 @@
       const sp = info.spawned;
       const toSlide = [];
 
-      const createTileEl = (val, row, col, extraClass) => {
-        const tile = document.createElement("div");
-        const classes = ["tile", "tile-" + val];
-        if (val > 2048) classes.push("tile-super");
-        if (extraClass) classes.push(extraClass);
-        tile.className = classes.join(" ");
-        tile.style.transform = posTransform(row, col);
-
-        const inner = document.createElement("div");
-        inner.className = "tile-inner";
-        inner.textContent = String(val);
-        tile.appendChild(inner);
-        return tile;
-      };
-
       if (info.tiles) {
         for (let i = 0; i < info.tiles.length; i++) {
           const t = info.tiles[i];
           if (t.mergedFrom) {
             for (let m = 0; m < t.mergedFrom.length; m++) {
               const src = t.mergedFrom[m];
-              const srcEl = createTileEl(src.value, src.r, src.c, null);
+              const srcEl = this._createTileEl(src.value, src.r, src.c, null);
               frag.appendChild(srcEl);
               if (src.r !== t.row || src.c !== t.col) {
                 toSlide.push({ el: srcEl, row: t.row, col: t.col });
               }
             }
-            frag.appendChild(createTileEl(t.value, t.row, t.col, "tile-merged"));
+            frag.appendChild(this._createTileEl(t.value, t.row, t.col, "tile-merged"));
           } else {
-            const el = createTileEl(t.value, t.fromRow, t.fromCol, null);
+            const el = this._createTileEl(t.value, t.fromRow, t.fromCol, null);
             frag.appendChild(el);
             if (t.fromRow !== t.row || t.fromCol !== t.col) {
               toSlide.push({ el: el, row: t.row, col: t.col });
@@ -416,7 +531,7 @@
           }
         }
         if (sp) {
-          frag.appendChild(createTileEl(sp.value, sp.row, sp.col, "tile-new"));
+          frag.appendChild(this._createTileEl(sp.value, sp.row, sp.col, "tile-new"));
         }
       } else {
         for (let r = 0; r < 4; r++) {
@@ -424,7 +539,7 @@
             const v = this.board[r][c];
             if (!v) continue;
             frag.appendChild(
-              createTileEl(v, r, c, sp && sp.row === r && sp.col === c ? "tile-new" : null)
+              this._createTileEl(v, r, c, sp && sp.row === r && sp.col === c ? "tile-new" : null)
             );
           }
         }
@@ -442,17 +557,8 @@
         }
       }
 
-      // Update overlay
-      if (this.over) {
-        this.overlayEl.className = "game-overlay visible";
-        this.overlayTextEl.textContent = "Game Over";
-        if (this.keepBtnEl) this.keepBtnEl.style.display = "none";
-      } else if (this.won && !this.keepPlaying) {
-        this.overlayEl.className = "game-overlay visible won";
-        this.overlayTextEl.textContent = "You Win!";
-        if (this.keepBtnEl) this.keepBtnEl.style.display = "";
-      } else {
-        this.overlayEl.className = "game-overlay";
+      if (!info.suppressOverlay) {
+        this._updateOverlay();
       }
     }
 

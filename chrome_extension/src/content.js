@@ -15,7 +15,11 @@
     hookReady: false,
     balanceState: { totalSpawns: 0, countFours: 0, counts: {}, credits: {} },
     lastSpawn: null,
-    precomputeSeq: 0,
+    precomputeGen: 0,
+    precomputeInFlight: false,
+    precomputeActions: [],
+    precomputeBoard: null,
+    precomputeSnapshot: null,
     speedMs: 120,
     autoContinue: true,
     autoRestart: false,
@@ -46,28 +50,80 @@
     });
   }
 
-  async function precomputeForManualPlay() {
-    if (state.hijackMode === "off" || state.running !== null || !state.hookReady) return;
-    const gs = readGameState();
-    if (!gs || gs.over) return;
-    const seq = ++state.precomputeSeq;
-    try {
-      const resp = await sendMessage({
-        type: "PRECOMPUTE_SPAWNS",
-        board: gs.board,
-        hijackMode: state.hijackMode,
-        balanceState: {
-          totalSpawns: state.balanceState.totalSpawns,
-          countFours: state.balanceState.countFours,
-          counts: Object.assign({}, state.balanceState.counts),
-          credits: Object.assign({}, state.balanceState.credits),
-        },
-      });
-      if (seq !== state.precomputeSeq || state.hijackMode === "off") return;
-      emitPageEvent("__game2048_set_precomputed", { plans: resp.plans || {} });
-    } catch (_err) {
-      // Fallback heuristic inside page_hook.js handles any missed precompute
+  function cancelPrecompute() {
+    state.precomputeGen++;
+    state.precomputeActions = [];
+    state.precomputeBoard = null;
+    state.precomputeSnapshot = null;
+    emitPageEvent("__game2048_set_precomputed", { plans: {}, merge: false });
+  }
+
+  function pumpPrecompute() {
+    if (
+      state.precomputeInFlight ||
+      state.hijackMode === "off" ||
+      state.running !== null ||
+      !state.hookReady ||
+      !state.precomputeBoard ||
+      !state.precomputeSnapshot ||
+      state.precomputeActions.length === 0
+    ) {
+      return;
     }
+    const action = state.precomputeActions.shift();
+    const gen = state.precomputeGen;
+    const board = state.precomputeBoard;
+    const snap = state.precomputeSnapshot;
+    state.precomputeInFlight = true;
+    sendMessage({
+      type: "CHOOSE_SPAWN_FOR_ACTION",
+      board: board,
+      action: action,
+      hijackMode: snap.hijackMode,
+      balanceState: snap.balanceState,
+    })
+      .then((resp) => {
+        if (gen !== state.precomputeGen || state.hijackMode === "off") return;
+        if (resp && resp.moved && resp.boardKey && resp.spawnPlan) {
+          const plans = {};
+          plans[resp.boardKey] = resp.spawnPlan;
+          emitPageEvent("__game2048_set_precomputed", { plans: plans, merge: true });
+        }
+      })
+      .catch(() => {
+        // Fallback heuristic inside page_hook.js handles any missed precompute
+      })
+      .finally(() => {
+        state.precomputeInFlight = false;
+        if (state.precomputeActions.length > 0) {
+          pumpPrecompute();
+        }
+      });
+  }
+
+  function precomputeForManualPlay() {
+    if (state.hijackMode === "off" || state.running !== null || !state.hookReady) {
+      cancelPrecompute();
+      return;
+    }
+    const gs = readGameState();
+    if (!gs || gs.over) {
+      cancelPrecompute();
+      return;
+    }
+    cancelPrecompute();
+    state.precomputeBoard = gs.board;
+    state.precomputeActions = [0, 1, 2, 3];
+    state.precomputeSnapshot = {
+      hijackMode: state.hijackMode,
+      balanceState: {
+        totalSpawns: state.balanceState.totalSpawns,
+        countFours: state.balanceState.countFours,
+        counts: Object.assign({}, state.balanceState.counts),
+        credits: Object.assign({}, state.balanceState.credits),
+      },
+    };
+    pumpPrecompute();
   }
 
   /* -------------------- Reading & Controlling 2048.io -------------------- */
@@ -234,6 +290,9 @@
     state.busy = false;
     if (statusMsg) state.statusText = statusMsg;
     renderUI();
+    if (state.hijackMode !== "off" && state.hookReady) {
+      setTimeout(() => precomputeForManualPlay(), 0);
+    }
   }
 
   async function ensureOverlayCleared(gs) {
@@ -361,8 +420,12 @@
     if (state.running !== null) {
       stopRunner("Paused");
     }
+    cancelPrecompute();
     const id = ++state.runId;
     await executeSingleStep(id);
+    if (state.running === null && state.hijackMode !== "off" && state.hookReady) {
+      setTimeout(() => precomputeForManualPlay(), 0);
+    }
   }
 
   async function doHint() {
@@ -400,6 +463,7 @@
       stopRunner("Paused");
       return;
     }
+    cancelPrecompute();
     const id = ++state.runId;
     state.running = kind;
     state.burstTotal = kind === "burst" ? burstCount : 0;
@@ -822,15 +886,19 @@
   elMode.addEventListener("change", () => {
     state.mode = elMode.value;
     state.statusText = "Mode: " + elMode.options[elMode.selectedIndex].text;
+    elMode.blur();
     renderUI();
   });
   elHijack.addEventListener("change", () => {
     state.hijackMode = elHijack.value;
     syncHijackConfig(true);
     state.statusText = "Spawn: " + elHijack.options[elHijack.selectedIndex].text;
+    elHijack.blur();
     renderUI();
     if (state.hijackMode !== "off") {
       precomputeForManualPlay();
+    } else {
+      cancelPrecompute();
     }
   });
   elSpeed.addEventListener("input", () => {

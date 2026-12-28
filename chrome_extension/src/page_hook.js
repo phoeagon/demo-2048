@@ -391,7 +391,7 @@
   window.addEventListener("__game2048_set_precomputed", function (e) {
     const d = e && e.detail;
     if (!d || !d.plans || typeof d.plans !== "object") return;
-    precomputedPlans.clear();
+    if (!d.merge) precomputedPlans.clear();
     const keys = Object.keys(d.plans);
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];

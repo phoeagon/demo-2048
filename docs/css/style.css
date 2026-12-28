@@ -280,6 +280,9 @@ a:hover {
 .tile.tile-new .tile-inner {
   animation: tile-appear 180ms ease 90ms backwards;
 }
+.tile.tile-new-async .tile-inner {
+  animation: tile-appear 160ms ease 0ms backwards;
+}
 .tile.tile-merged {
   z-index: 3;
 }
