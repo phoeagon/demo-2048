@@ -278,21 +278,23 @@ a:hover {
 }
 
 .tile.tile-new .tile-inner {
-  animation: tile-appear 0.14s ease-out;
+  animation: tile-appear 180ms ease 90ms backwards;
+}
+.tile.tile-merged {
+  z-index: 3;
 }
 .tile.tile-merged .tile-inner {
-  animation: tile-pop 0.16s ease-out;
-  z-index: 2;
+  animation: tile-pop 180ms ease 90ms backwards;
 }
 
 @keyframes tile-appear {
-  0% { opacity: 0; transform: scale(0.35); }
+  0% { opacity: 0; transform: scale(0); }
   100% { opacity: 1; transform: scale(1); }
 }
 @keyframes tile-pop {
-  0% { transform: scale(0.85); }
-  55% { transform: scale(1.12); }
-  100% { transform: scale(1); }
+  0% { opacity: 0; transform: scale(0); }
+  55% { opacity: 1; transform: scale(1.18); }
+  100% { opacity: 1; transform: scale(1); }
 }
 
 .tile-2 .tile-inner { background: #eee4da; color: #776e65; }

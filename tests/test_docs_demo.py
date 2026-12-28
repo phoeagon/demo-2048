@@ -111,6 +111,73 @@ class TestDocsDemo(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
             self.assertIn(f"SYNTAX_OK {len(js_files)}", proc.stdout)
 
+    @unittest.skipUnless(JSC_BIN.exists(), "macOS JavaScriptCore CLI (jsc) not available")
+    def test_slide_with_trace_matches_slide_board(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            driver = Path(tmpdir) / "trace_check.js"
+            driver.write_text(
+                f"""
+                load({json.dumps(str(DOCS_DIR / 'js' / 'game_logic.js'))});
+                load({json.dumps(str(DOCS_DIR / 'js' / 'game_ui.js'))});
+                let seed = 20481234;
+                const rand = () => {{ seed = (1664525 * seed + 1013904223) >>> 0; return seed / 4294967296; }};
+                const palette = [0, 0, 0, 2, 4, 8, 16, 32, 64, 128, 1024, 2048];
+                const boards = [
+                  [[2, 2, 2, 0], [0, 2, 2, 2], [2, 2, 2, 2], [4, 2, 2, 0]],
+                  [[1024, 1024, 0, 0], [2, 0, 2, 2], [4, 4, 8, 8], [0, 0, 0, 0]],
+                ];
+                for (let k = 0; k < 50; k++) {{
+                  const b = [];
+                  for (let r = 0; r < 4; r++) {{
+                    const row = [];
+                    for (let c = 0; c < 4; c++) row.push(palette[Math.floor(rand() * palette.length)]);
+                    b.push(row);
+                  }}
+                  boards.push(b);
+                }}
+
+                for (let i = 0; i < boards.length; i++) {{
+                  const b = boards[i];
+                  for (let a = 0; a < 4; a++) {{
+                    const ref = Game2048Logic.slideBoard(b, a);
+                    const tr = Game2048UI.slideWithTrace(b, a);
+                    if (
+                      JSON.stringify(tr.board) !== JSON.stringify(ref.board) ||
+                      tr.moved !== ref.moved ||
+                      tr.gained !== ref.gained ||
+                      tr.maxTile !== ref.maxTile ||
+                      tr.wonHit !== ref.wonHit
+                    ) {{
+                      throw new Error("trace mismatch i=" + i + " a=" + a);
+                    }}
+                    // Verify every trace tile matches destination value and valid source coords
+                    const check = [[0,0,0,0],[0,0,0,0],[0,0,0,0],[0,0,0,0]];
+                    for (const t of tr.tiles) {{
+                      check[t.row][t.col] = t.value;
+                      if (t.mergedFrom) {{
+                        if (t.mergedFrom.length !== 2) throw new Error("bad mergedFrom len");
+                        for (const s of t.mergedFrom) {{
+                          if (b[s.r][s.c] !== s.value || s.value * 2 !== t.value) {{
+                            throw new Error("bad merge source i=" + i + " a=" + a);
+                          }}
+                        }}
+                      }} else if (b[t.fromRow][t.fromCol] !== t.value) {{
+                        throw new Error("bad slide source i=" + i + " a=" + a);
+                      }}
+                    }}
+                    if (JSON.stringify(check) !== JSON.stringify(ref.board)) {{
+                      throw new Error("trace reconstruction mismatch i=" + i + " a=" + a);
+                    }}
+                  }}
+                }}
+                print("TRACE_OK " + boards.length);
+                """,
+                encoding="utf-8",
+            )
+            proc = subprocess.run([str(JSC_BIN), str(driver)], capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+            self.assertIn("TRACE_OK 52", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

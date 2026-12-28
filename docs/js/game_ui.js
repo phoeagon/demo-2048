@@ -72,6 +72,93 @@
     return { row: pos[0], col: pos[1], value: value, source: "fair" };
   }
 
+  function posTransform(row, col) {
+    return (
+      "translate(calc(" +
+      col +
+      " * (100% + var(--gap))), calc(" +
+      row +
+      " * (100% + var(--gap))))"
+    );
+  }
+
+  function slideWithTrace(board, action) {
+    const next = [
+      [0, 0, 0, 0],
+      [0, 0, 0, 0],
+      [0, 0, 0, 0],
+      [0, 0, 0, 0],
+    ];
+    const tiles = [];
+    let gained = 0;
+    let wonHit = false;
+    let moved = false;
+    let maxTile = 0;
+
+    for (let lineIdx = 0; lineIdx < 4; lineIdx++) {
+      const coords = [];
+      for (let i = 0; i < 4; i++) {
+        if (action === 3) coords.push([lineIdx, i]); // LEFT
+        else if (action === 1) coords.push([lineIdx, 3 - i]); // RIGHT
+        else if (action === 0) coords.push([i, lineIdx]); // UP
+        else if (action === 2) coords.push([3 - i, lineIdx]); // DOWN
+        else throw new Error("Invalid action: " + action);
+      }
+
+      const nz = [];
+      for (let i = 0; i < 4; i++) {
+        const r = coords[i][0];
+        const c = coords[i][1];
+        const v = board[r][c];
+        if (v !== 0) nz.push({ value: v, r: r, c: c });
+      }
+
+      let dstIdx = 0;
+      let i = 0;
+      const n = nz.length;
+      while (i < n) {
+        const dst = coords[dstIdx++];
+        const dr = dst[0];
+        const dc = dst[1];
+        if (i + 1 < n && nz[i].value === nz[i + 1].value) {
+          const a = nz[i];
+          const b = nz[i + 1];
+          const val = a.value * 2;
+          next[dr][dc] = val;
+          gained += val;
+          if (val === Logic.WIN_TILE) wonHit = true;
+          if (val > maxTile) maxTile = val;
+          moved = true;
+          tiles.push({ value: val, row: dr, col: dc, mergedFrom: [a, b] });
+          i += 2;
+        } else {
+          const a = nz[i];
+          next[dr][dc] = a.value;
+          if (a.value > maxTile) maxTile = a.value;
+          if (a.r !== dr || a.c !== dc) moved = true;
+          tiles.push({
+            value: a.value,
+            row: dr,
+            col: dc,
+            fromRow: a.r,
+            fromCol: a.c,
+            mergedFrom: null,
+          });
+          i += 1;
+        }
+      }
+    }
+
+    return {
+      board: next,
+      tiles: tiles,
+      moved: moved,
+      gained: gained,
+      maxTile: maxTile,
+      wonHit: wonHit,
+    };
+  }
+
   class Game2048UI {
     constructor(options) {
       const opts = options || {};
@@ -210,7 +297,7 @@
     move(action, options) {
       const opts = options || {};
       if (this.isTerminated()) return { moved: false };
-      const after = Logic.slideBoard(this.board, action);
+      const after = slideWithTrace(this.board, action);
       if (!after.moved) return { moved: false };
 
       this.board = after.board;
@@ -249,7 +336,7 @@
       }
 
       this._saveState();
-      this.render({ gained: after.gained, spawned: spawn });
+      this.render({ gained: after.gained, spawned: spawn, tiles: after.tiles });
       if (this.onAfterMove) {
         this.onAfterMove({
           action: action,
@@ -287,34 +374,73 @@
         this.scoreBoxEl.appendChild(add);
       }
 
-      // Render tiles directly with CSS grid-matched transforms
+      // Render tiles with slide/merge/appear animations matching 2048.io
       const frag = document.createDocumentFragment();
       const sp = info.spawned;
-      for (let r = 0; r < 4; r++) {
-        for (let c = 0; c < 4; c++) {
-          const v = this.board[r][c];
-          if (!v) continue;
-          const tile = document.createElement("div");
-          const classes = ["tile", "tile-" + v];
-          if (v > 2048) classes.push("tile-super");
-          if (sp && sp.row === r && sp.col === c) classes.push("tile-new");
-          tile.className = classes.join(" ");
-          tile.style.transform =
-            "translate(calc(" +
-            c +
-            " * (100% + var(--gap))), calc(" +
-            r +
-            " * (100% + var(--gap))))";
+      const toSlide = [];
 
-          const inner = document.createElement("div");
-          inner.className = "tile-inner";
-          inner.textContent = String(v);
-          tile.appendChild(inner);
-          frag.appendChild(tile);
+      const createTileEl = (val, row, col, extraClass) => {
+        const tile = document.createElement("div");
+        const classes = ["tile", "tile-" + val];
+        if (val > 2048) classes.push("tile-super");
+        if (extraClass) classes.push(extraClass);
+        tile.className = classes.join(" ");
+        tile.style.transform = posTransform(row, col);
+
+        const inner = document.createElement("div");
+        inner.className = "tile-inner";
+        inner.textContent = String(val);
+        tile.appendChild(inner);
+        return tile;
+      };
+
+      if (info.tiles) {
+        for (let i = 0; i < info.tiles.length; i++) {
+          const t = info.tiles[i];
+          if (t.mergedFrom) {
+            for (let m = 0; m < t.mergedFrom.length; m++) {
+              const src = t.mergedFrom[m];
+              const srcEl = createTileEl(src.value, src.r, src.c, null);
+              frag.appendChild(srcEl);
+              if (src.r !== t.row || src.c !== t.col) {
+                toSlide.push({ el: srcEl, row: t.row, col: t.col });
+              }
+            }
+            frag.appendChild(createTileEl(t.value, t.row, t.col, "tile-merged"));
+          } else {
+            const el = createTileEl(t.value, t.fromRow, t.fromCol, null);
+            frag.appendChild(el);
+            if (t.fromRow !== t.row || t.fromCol !== t.col) {
+              toSlide.push({ el: el, row: t.row, col: t.col });
+            }
+          }
+        }
+        if (sp) {
+          frag.appendChild(createTileEl(sp.value, sp.row, sp.col, "tile-new"));
+        }
+      } else {
+        for (let r = 0; r < 4; r++) {
+          for (let c = 0; c < 4; c++) {
+            const v = this.board[r][c];
+            if (!v) continue;
+            frag.appendChild(
+              createTileEl(v, r, c, sp && sp.row === r && sp.col === c ? "tile-new" : null)
+            );
+          }
         }
       }
+
       this.tileLayer.innerHTML = "";
       this.tileLayer.appendChild(frag);
+
+      if (toSlide.length > 0) {
+        // Force reflow so browser commits starting transforms before transitioning
+        void this.tileLayer.offsetWidth;
+        for (let i = 0; i < toSlide.length; i++) {
+          const item = toSlide[i];
+          item.el.style.transform = posTransform(item.row, item.col);
+        }
+      }
 
       // Update overlay
       if (this.over) {
@@ -390,6 +516,7 @@
     }
   }
 
+  Game2048UI.slideWithTrace = slideWithTrace;
   root.Game2048UI = Game2048UI;
   root.setupThemeToggle = setupThemeToggle;
 })(typeof globalThis !== "undefined" ? globalThis : this);
