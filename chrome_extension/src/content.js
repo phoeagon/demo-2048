@@ -706,6 +706,7 @@
             <option value="off">Off (Fair RNG)</option>
             <option value="balanced_2_4">1: Balanced 2/4 (~90/10)</option>
             <option value="balanced_scaled">Balanced Scaled (≤ max/512)</option>
+            <option value="balanced_superscale">Balanced Superscale (N×256, ≥50% 2s)</option>
             <option value="balanced_devil">Balanced Devil (~90/10 😈)</option>
             <option value="best_2_4">2: Best 2 or 4</option>
             <option value="best_any">3: Best Any Tile</option>
@@ -816,10 +817,11 @@
         parts.push("Hook active");
       }
       if (b.totalSpawns > 0) {
-        if (state.hijackMode === "balanced_scaled" && b.counts) {
+        if ((state.hijackMode === "balanced_scaled" || state.hijackMode === "balanced_superscale") && b.counts) {
+          const minTier = state.hijackMode === "balanced_superscale" ? 2 : 4;
           const tiers = Object.keys(b.counts)
             .map((k) => Number(k))
-            .filter((v) => v >= 4 && b.counts[v] > 0)
+            .filter((v) => v >= minTier && b.counts[v] > 0)
             .sort((a, c) => a - c);
           if (tiers.length > 0) {
             parts.push(

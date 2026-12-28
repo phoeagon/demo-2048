@@ -705,6 +705,136 @@ class TestExtensionParity(unittest.TestCase):
                 flush=True,
             )
 
+    @unittest.skipUnless(
+        JSC_BIN.exists() and MODEL_META.exists() and WEIGHTS_BIN.exists(),
+        "Requires jsc and exported model",
+    )
+    def test_balanced_superscale_mode_in_jsc(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            driver = Path(tmpdir) / "superscale_driver.js"
+            driver.write_text(
+                f"""
+                load({json.dumps(str(GAME_LOGIC_JS))});
+                load({json.dumps(str(INFERENCE_JS))});
+                const meta = JSON.parse(readFile({json.dumps(str(MODEL_META))}));
+                const raw = readFile({json.dumps(str(WEIGHTS_BIN))}, "binary");
+                const buf = raw instanceof ArrayBuffer
+                  ? raw
+                  : raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+                const weights = Board2048Inference.decodeFloat16Buffer(buf);
+                const net = new Board2048Inference.Board2048NetJS(meta, weights);
+
+                const approx = (a, b, tol) => Math.abs(a - b) <= (tol || 1e-6);
+
+                // 1) Exact distribution unit tests
+                const dEarly = Board2048Inference.superscaleSpawnDistribution([
+                  [512, 256, 128, 64],
+                  [32, 16, 8, 4],
+                  [2, 0, 0, 0],
+                  [0, 0, 0, 0],
+                ]);
+                if (JSON.stringify(dEarly.values) !== "[2,4]" || !approx(dEarly.probs[2], 0.9) || !approx(dEarly.probs[4], 0.1)) {{
+                  throw new Error("Bad early dist: " + JSON.stringify(dEarly));
+                }}
+
+                const dEq = Board2048Inference.superscaleSpawnDistribution([
+                  [2048, 1024, 0, 0],
+                  [0, 0, 0, 0],
+                  [0, 0, 0, 0],
+                  [0, 0, 0, 0],
+                ]);
+                if (JSON.stringify(dEq.values) !== "[2,4,8]" || !approx(dEq.probs[2], 0.5) || !approx(dEq.probs[4], 0.25) || !approx(dEq.probs[8], 0.25)) {{
+                  throw new Error("Bad 1024+2048 dist: " + JSON.stringify(dEq));
+                }}
+
+                const dWeighted = Board2048Inference.superscaleSpawnDistribution([
+                  [2048, 2048, 1024, 0],
+                  [0, 0, 0, 0],
+                  [0, 0, 0, 0],
+                  [0, 0, 0, 0],
+                ]);
+                if (
+                  JSON.stringify(dWeighted.values) !== "[2,4,8]" ||
+                  !approx(dWeighted.probs[2], 0.5) ||
+                  !approx(dWeighted.probs[4], 1 / 6) ||
+                  !approx(dWeighted.probs[8], 2 / 6)
+                ) {{
+                  throw new Error("Bad 1024+2x2048 dist: " + JSON.stringify(dWeighted));
+                }}
+
+                const dMore512 = Board2048Inference.superscaleSpawnDistribution([
+                  [512, 512, 1024, 0],
+                  [0, 0, 0, 0],
+                  [0, 0, 0, 0],
+                  [0, 0, 0, 0],
+                ]);
+                if (
+                  JSON.stringify(dMore512.values) !== "[2,4]" ||
+                  !approx(dMore512.probs[2], 2 / 3) ||
+                  !approx(dMore512.probs[4], 1 / 3)
+                ) {{
+                  throw new Error("Bad 2x512+1024 dist: " + JSON.stringify(dMore512));
+                }}
+
+                const d4096 = Board2048Inference.superscaleSpawnDistribution([
+                  [4096, 0, 0, 0],
+                  [0, 0, 0, 0],
+                  [0, 0, 0, 0],
+                  [0, 0, 0, 0],
+                ]);
+                if (JSON.stringify(d4096.values) !== "[2,16]" || !approx(d4096.probs[2], 0.5) || !approx(d4096.probs[16], 0.5)) {{
+                  throw new Error("Bad 4096 dist: " + JSON.stringify(d4096));
+                }}
+
+                // 2) 60-step simulated game starting with 1024 & 2048 (target: 50% 2, 25% 4, 25% 8 initially)
+                let b = [
+                  [2048, 1024, 64, 16],
+                  [16, 8, 4, 2],
+                  [0, 0, 0, 0],
+                  [0, 0, 0, 0],
+                ];
+                const bal = {{ totalSpawns: 0, countFours: 0, counts: {{}}, credits: {{}} }};
+                for (let step = 0; step < 60; step++) {{
+                  const mv = net.chooseMove(b, {{ mode: "1ply" }});
+                  if (mv.action < 0) break;
+                  const after = Game2048Logic.slideBoard(b, mv.action);
+                  const expectedDist = Board2048Inference.superscaleSpawnDistribution(after.board);
+                  const sp = net.chooseSpawn(after.board, {{ mode: "balanced_superscale", balanceState: bal }});
+                  if (!expectedDist.values.includes(sp.value)) {{
+                    throw new Error("Unexpected superscale value " + sp.value + " not in " + JSON.stringify(expectedDist.values));
+                  }}
+                  b = Game2048Logic.cloneBoard(after.board);
+                  b[sp.row][sp.col] = sp.value;
+                  bal.totalSpawns++;
+                  bal.counts[sp.value] = (bal.counts[sp.value] || 0) + 1;
+                  if (sp.value === 4) bal.countFours++;
+                  for (let i = 0; i < expectedDist.values.length; i++) {{
+                    const v = expectedDist.values[i];
+                    if (v >= 4) bal.credits[v] = (bal.credits[v] || 0) + expectedDist.probs[v];
+                  }}
+                  if (sp.value >= 4) bal.credits[sp.value] = (bal.credits[sp.value] || 0) - 1;
+                }}
+                const r2 = (bal.counts[2] || 0) / bal.totalSpawns;
+                if (r2 < 0.42) {{
+                  throw new Error("Superscale 2s ratio too low: " + r2 + " counts=" + JSON.stringify(bal.counts));
+                }}
+                if (!(bal.counts[4] > 0) || !(bal.counts[8] > 0)) {{
+                  throw new Error("Expected both 4 and 8 spawns in 1024+2048 game: " + JSON.stringify(bal.counts));
+                }}
+
+                print(JSON.stringify({{ bal: bal, r2: r2 }}));
+                """,
+                encoding="utf-8",
+            )
+            proc = subprocess.run([str(JSC_BIN), str(driver)], capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+            out = json.loads(proc.stdout.strip())
+            print(
+                f"\n  [Balanced superscale] total={out['bal']['totalSpawns']} "
+                f"counts={out['bal']['counts']} (2s={out['r2']*100:.1f}%)",
+                flush=True,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -65,6 +65,7 @@ class TestDocsDemo(unittest.TestCase):
             "btn-ff",
             "btn-hint",
             "balanced_scaled",
+            "balanced_superscale",
             "balanced_devil",
         ):
             self.assertNotIn(forbidden_id, index_html, f"Clean index.html should not contain {forbidden_id}")
@@ -76,6 +77,7 @@ class TestDocsDemo(unittest.TestCase):
             "sel-mode",
             "sel-hijack",
             "balanced_scaled",
+            "balanced_superscale",
             "balanced_devil",
             "btn-step",
             "btn-play",
@@ -250,7 +252,7 @@ class TestDocsDemo(unittest.TestCase):
                   [[2, 4, 8, 0], [4, 16, 32, 0], [8, 64, 128, 4], [16, 256, 512, 1024]],
                   [[2, 4, 8, 16], [4, 16, 32, 64], [8, 64, 128, 256], [16, 512, 4096, 0]],
                 ];
-                const modes = ["balanced_2_4", "balanced_devil", "balanced_scaled", "best_2_4", "best_any"];
+                const modes = ["balanced_2_4", "balanced_devil", "balanced_scaled", "balanced_superscale", "best_2_4", "best_any"];
                 const bal = {{ totalSpawns: 39, countFours: 3, counts: {{ 2: 36, 4: 3 }}, credits: {{ 4: 0.92, 8: 0.15 }} }};
 
                 let checked = 0;
@@ -297,7 +299,7 @@ class TestDocsDemo(unittest.TestCase):
             )
             proc = subprocess.run([str(JSC_BIN), str(driver)], capture_output=True, text=True, check=False)
             self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
-            self.assertIn("BATCH_SPAWN_PARITY_OK 20", proc.stdout, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+            self.assertIn("BATCH_SPAWN_PARITY_OK 24", proc.stdout, f"stdout={proc.stdout}\nstderr={proc.stderr}")
 
     @unittest.skipUnless(JSC_BIN.exists(), "macOS JavaScriptCore CLI (jsc) not available")
     def test_game_ui_async_spawn_queue_and_restart_cancel(self) -> None:

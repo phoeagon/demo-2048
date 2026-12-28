@@ -288,6 +288,42 @@
     return { values: values, probs: probs, maxAllowed: maxAllowed };
   }
 
+  function superscaleSpawnDistribution(board) {
+    let c2 = 0;
+    const highCounts = {};
+    let highTotal = 0;
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        const v = board[r][c];
+        if (v === 512) {
+          c2++;
+        } else if (v >= 1024) {
+          const n = Math.floor(v / 256);
+          if (n >= 4 && n * 256 === v) {
+            highCounts[n] = (highCounts[n] || 0) + 1;
+            highTotal++;
+          }
+        }
+      }
+    }
+    if (highTotal === 0) {
+      return { values: [2, 4], probs: { 2: 0.9, 4: 0.1 } };
+    }
+    const rawP2 = c2 / (c2 + highTotal);
+    const p2 = Math.max(0.5, rawP2);
+    const rem = 1 - p2;
+    const highVals = Object.keys(highCounts)
+      .map((k) => Number(k))
+      .sort((a, b) => a - b);
+    const values = [2].concat(highVals);
+    const probs = { 2: p2 };
+    for (let i = 0; i < highVals.length; i++) {
+      const n = highVals[i];
+      probs[n] = rem * (highCounts[n] / highTotal);
+    }
+    return { values: values, probs: probs };
+  }
+
   function emptyCells(board) {
     const cells = [];
     for (let r = 0; r < 4; r++) {
@@ -355,14 +391,19 @@
       return { pairs: pairs, allowedValues: null, probs: null };
     }
 
-    if (mode === "balanced_scaled") {
-      let maxTile = 0;
-      for (let r = 0; r < 4; r++) {
-        for (let c = 0; c < 4; c++) {
-          if (afterBoard[r][c] > maxTile) maxTile = afterBoard[r][c];
+    if (mode === "balanced_scaled" || mode === "balanced_superscale") {
+      let dist;
+      if (mode === "balanced_superscale") {
+        dist = superscaleSpawnDistribution(afterBoard);
+      } else {
+        let maxTile = 0;
+        for (let r = 0; r < 4; r++) {
+          for (let c = 0; c < 4; c++) {
+            if (afterBoard[r][c] > maxTile) maxTile = afterBoard[r][c];
+          }
         }
+        dist = scaledSpawnDistribution(maxTile);
       }
-      const dist = scaledSpawnDistribution(maxTile);
       const allowedValues = dist.values;
       const prioritizedEmpty = empty
         .map(([r, c]) => ({ r: r, c: c, pri: cellPriority(afterBoard, r, c) }))
@@ -613,7 +654,7 @@
 
     const spec = getSpawnCandidatePairs(afterBoard, mode, empty);
 
-    if (mode === "balanced_scaled") {
+    if (mode === "balanced_scaled" || mode === "balanced_superscale") {
       const allowedValues = spec.allowedValues;
       const probs = spec.probs;
       const credits = balanceState.credits || {};
@@ -636,47 +677,108 @@
       const best2 = bestByVal[2];
       let chosen = best2;
 
-      if (!Number.isFinite(best2.score)) {
+      if (mode === "balanced_superscale") {
+        let totalHighCredit = 0;
         for (let vi = 1; vi < allowedValues.length; vi++) {
-          const cand = bestByVal[allowedValues[vi]];
-          if (Number.isFinite(cand.score)) {
-            chosen = cand;
-            break;
-          }
+          totalHighCredit += Number(credits[allowedValues[vi]]) || 0;
         }
-      } else {
-        let bestPayback = null;
-        let bestPaybackCredit = 0;
-        if (!inDanger) {
+        if (!Number.isFinite(best2.score)) {
+          let bestSave = null;
           for (let vi = 1; vi < allowedValues.length; vi++) {
-            const val = allowedValues[vi];
-            const cand = bestByVal[val];
-            if (!Number.isFinite(cand.score)) continue;
-            const credit = Number(credits[val]) || 0;
-            const diff = cand.score - best2.score;
-            if (credit >= 1.5 && diff > -0.012 && credit > bestPaybackCredit) {
-              bestPayback = cand;
-              bestPaybackCredit = credit;
+            const cand = bestByVal[allowedValues[vi]];
+            if (Number.isFinite(cand.score) && (!bestSave || cand.score > bestSave.score)) {
+              bestSave = cand;
+            }
+          }
+          if (bestSave) chosen = bestSave;
+        } else {
+          let bestPayback = null;
+          let bestPaybackCredit = -Infinity;
+          if (!inDanger) {
+            for (let vi = 1; vi < allowedValues.length; vi++) {
+              const val = allowedValues[vi];
+              const cand = bestByVal[val];
+              if (!Number.isFinite(cand.score)) continue;
+              const credit = Number(credits[val]) || 0;
+              const diff = cand.score - best2.score;
+              if (
+                (credit >= 0.9 || totalHighCredit >= 1.2) &&
+                credit > 0 &&
+                diff > -0.015 &&
+                credit > bestPaybackCredit
+              ) {
+                bestPayback = cand;
+                bestPaybackCredit = credit;
+              }
+            }
+          }
+          if (bestPayback) {
+            chosen = bestPayback;
+          } else if (totalHighCredit > -2.0) {
+            let bestSurplus = 0;
+            for (let vi = 1; vi < allowedValues.length; vi++) {
+              const val = allowedValues[vi];
+              const cand = bestByVal[val];
+              if (!Number.isFinite(cand.score)) continue;
+              const credit = Number(credits[val]) || 0;
+              if (credit <= -1.5) continue;
+              const diff = cand.score - best2.score;
+              const thresh =
+                (inDanger ? 0.012 : 0.020) -
+                0.022 * credit -
+                0.010 * Math.max(0, totalHighCredit) +
+                (probs[val] < 0.15 ? 0.006 : 0);
+              const surplus = diff - thresh;
+              if (surplus > bestSurplus) {
+                bestSurplus = surplus;
+                chosen = cand;
+              }
             }
           }
         }
-        if (bestPayback) {
-          chosen = bestPayback;
-        } else {
-          let bestSurplus = 0;
+      } else {
+        if (!Number.isFinite(best2.score)) {
           for (let vi = 1; vi < allowedValues.length; vi++) {
-            const val = allowedValues[vi];
-            const cand = bestByVal[val];
-            if (!Number.isFinite(cand.score)) continue;
-            const credit = Number(credits[val]) || 0;
-            if (credit <= -2.0) continue;
-            const diff = cand.score - best2.score;
-            const tierIdx = Math.max(0, Math.round(Math.log2(val)) - 2);
-            const thresh = (inDanger ? 0.016 : 0.024) + 0.008 * tierIdx - 0.022 * credit;
-            const surplus = diff - thresh;
-            if (surplus > bestSurplus) {
-              bestSurplus = surplus;
+            const cand = bestByVal[allowedValues[vi]];
+            if (Number.isFinite(cand.score)) {
               chosen = cand;
+              break;
+            }
+          }
+        } else {
+          let bestPayback = null;
+          let bestPaybackCredit = 0;
+          if (!inDanger) {
+            for (let vi = 1; vi < allowedValues.length; vi++) {
+              const val = allowedValues[vi];
+              const cand = bestByVal[val];
+              if (!Number.isFinite(cand.score)) continue;
+              const credit = Number(credits[val]) || 0;
+              const diff = cand.score - best2.score;
+              if (credit >= 1.5 && diff > -0.012 && credit > bestPaybackCredit) {
+                bestPayback = cand;
+                bestPaybackCredit = credit;
+              }
+            }
+          }
+          if (bestPayback) {
+            chosen = bestPayback;
+          } else {
+            let bestSurplus = 0;
+            for (let vi = 1; vi < allowedValues.length; vi++) {
+              const val = allowedValues[vi];
+              const cand = bestByVal[val];
+              if (!Number.isFinite(cand.score)) continue;
+              const credit = Number(credits[val]) || 0;
+              if (credit <= -2.0) continue;
+              const diff = cand.score - best2.score;
+              const tierIdx = Math.max(0, Math.round(Math.log2(val)) - 2);
+              const thresh = (inDanger ? 0.016 : 0.024) + 0.008 * tierIdx - 0.022 * credit;
+              const surplus = diff - thresh;
+              if (surplus > bestSurplus) {
+                bestSurplus = surplus;
+                chosen = cand;
+              }
             }
           }
         }
@@ -994,6 +1096,7 @@
     decodeFloat16Buffer: decodeFloat16Buffer,
     Board2048NetJS: Board2048NetJS,
     scaledSpawnDistribution: scaledSpawnDistribution,
+    superscaleSpawnDistribution: superscaleSpawnDistribution,
     collectSpawnAfterstates: collectSpawnAfterstates,
     selectSpawnFromCache: selectSpawnFromCache,
   };

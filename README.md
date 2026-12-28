@@ -12,8 +12,9 @@ Both demos run the exported 1M-step **`float16` neural network (2.42 MB)** local
 2. **Full AI & Spawn Lab (`docs/lab.html`)**
    - Interactive AI playback: **Step** (`.`), **Play / Pause** (`Space`), **Fast-Forward** (`F`), **+10 / +50 Burst**, **Hint** + 4-direction Q-value bars (`↑ → ↓ ←`).
    - Search modes: `1-Ply (Fast)`, `1-Ply + D4 (8×)`, `2-Ply Expectimax` (with leaf deduplication).
-   - All 6 tile generation modes: `1: Balanced 2/4 (~90/10)` (default), `Balanced Scaled (≤ max/512, ≤¼×)`, `Balanced Devil (~90/10 😈)`, `Off (Fair RNG)`, `2: Best 2 or 4`, `3: Best Any Tile`.
+   - All 7 tile generation modes: `1: Balanced 2/4 (~90/10)` (default), `Balanced Scaled (≤ max/512, ≤¼×)`, `Balanced Superscale (N×256, ≥50% 2s)`, `Balanced Devil (~90/10 😈)`, `Off (Fair RNG)`, `2: Best 2 or 4`, `3: Best Any Tile`.
      - **Balanced Scaled**: unlocks powers of 2 up to `max(4, floor(maxTile / 512))` (e.g. `8` at `4096`, `16` at `8192`) with target weights `w(2)=0.9, w(4)=0.1, w(2v)=0.25·w(v)` (normalized so every larger tier has **≤ ¼** the probability of the previous tier), using per-tier credit/debt balancing.
+     - **Balanced Superscale**: keeps **at least 50% `2`s** and splits the remainder proportionally among `N >= 4` by the board frequency of `N × 256` (e.g., `1024 + 2048` → `50% 2, 25% 4, 25% 8`; falls back to standard `90/10` until `1024` appears), using beneficial NN placement + credit balancing.
      - **Balanced Devil**: keeps the ~90% `2` / ~10% `4` distribution while adversarially picking the worst `(row, col, value)` that minimizes the player's post-spawn value (taking kill shots when available).
    - `Auto-continue 2048`, `Auto-restart`, live `4s%` balance stats, and checkpoint metadata card.
 

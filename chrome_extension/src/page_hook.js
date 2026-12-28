@@ -30,6 +30,42 @@
     return { values: values, probs: probs, maxAllowed: maxAllowed };
   }
 
+  function superscaleSpawnDistribution(board) {
+    let c2 = 0;
+    const highCounts = {};
+    let highTotal = 0;
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        const v = board[r][c];
+        if (v === 512) {
+          c2++;
+        } else if (v >= 1024) {
+          const n = Math.floor(v / 256);
+          if (n >= 4 && n * 256 === v) {
+            highCounts[n] = (highCounts[n] || 0) + 1;
+            highTotal++;
+          }
+        }
+      }
+    }
+    if (highTotal === 0) {
+      return { values: [2, 4], probs: { 2: 0.9, 4: 0.1 } };
+    }
+    const rawP2 = c2 / (c2 + highTotal);
+    const p2 = Math.max(0.5, rawP2);
+    const rem = 1 - p2;
+    const highVals = Object.keys(highCounts)
+      .map((k) => Number(k))
+      .sort((a, b) => a - b);
+    const values = [2].concat(highVals);
+    const probs = { 2: p2 };
+    for (let i = 0; i < highVals.length; i++) {
+      const n = highVals[i];
+      probs[n] = rem * (highCounts[n] / highTotal);
+    }
+    return { values: values, probs: probs };
+  }
+
   function boardKey(board) {
     let s = "";
     for (let r = 0; r < 4; r++) {
@@ -96,9 +132,12 @@
       return { row: empty[0][0], col: empty[0][1], value: Math.max(4, Math.min(maxTile, 2048)), source: "fallback" };
     }
 
-    // Mode 1 (balanced_2_4) / Balanced Scaled / Mode 2 (best_2_4) quick heuristic
-    if (mode === "balanced_scaled") {
-      const dist = scaledSpawnDistribution(maxTile);
+    // Mode 1 (balanced_2_4) / Balanced Scaled / Balanced Superscale / Mode 2 (best_2_4) quick heuristic
+    if (mode === "balanced_scaled" || mode === "balanced_superscale") {
+      const dist =
+        mode === "balanced_superscale"
+          ? superscaleSpawnDistribution(board)
+          : scaledSpawnDistribution(maxTile);
       let chosenVal = 2;
       for (let i = 1; i < dist.values.length; i++) {
         const val = dist.values[i];
@@ -282,10 +321,12 @@
       if (plan.value === 4) {
         balanceState.countFours++;
       }
-      if (hijackMode === "balanced_scaled") {
+      if (hijackMode === "balanced_scaled" || hijackMode === "balanced_superscale") {
         const dist =
           plan.probs && Array.isArray(plan.allowedValues)
             ? { values: plan.allowedValues, probs: plan.probs }
+            : hijackMode === "balanced_superscale"
+            ? superscaleSpawnDistribution(extracted.board)
             : scaledSpawnDistribution(maxTileBefore);
         for (let i = 0; i < dist.values.length; i++) {
           const v = dist.values[i];

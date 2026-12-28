@@ -97,10 +97,11 @@
 
     const b = state.balanceState;
     if (b.totalSpawns > 0) {
-      if (state.hijackMode === "balanced_scaled" && b.counts) {
+      if ((state.hijackMode === "balanced_scaled" || state.hijackMode === "balanced_superscale") && b.counts) {
+        const minTier = state.hijackMode === "balanced_superscale" ? 2 : 4;
         const tiers = Object.keys(b.counts)
           .map((k) => Number(k))
-          .filter((v) => v >= 4 && b.counts[v] > 0)
+          .filter((v) => v >= minTier && b.counts[v] > 0)
           .sort((a, c) => a - c);
         if (tiers.length > 0) {
           elSpawnBal.textContent = tiers
@@ -216,8 +217,11 @@
     if (state.hijackMode === "best_any") {
       return { row: empty[0][0], col: empty[0][1], value: Math.max(4, Math.min(maxTile, 2048)), source: "fallback" };
     }
-    if (state.hijackMode === "balanced_scaled") {
-      const dist = scaledSpawnDistribution(maxTile);
+    if (state.hijackMode === "balanced_scaled" || state.hijackMode === "balanced_superscale") {
+      const dist =
+        state.hijackMode === "balanced_superscale"
+          ? window.Board2048Inference.superscaleSpawnDistribution(board)
+          : scaledSpawnDistribution(maxTile);
       let val = 2;
       for (let i = 1; i < dist.values.length; i++) {
         const tier = dist.values[i];
@@ -382,10 +386,12 @@
         state.balanceState.totalSpawns++;
         state.balanceState.counts[sp.value] = (state.balanceState.counts[sp.value] || 0) + 1;
         if (sp.value === 4) state.balanceState.countFours++;
-        if (state.hijackMode === "balanced_scaled") {
+        if (state.hijackMode === "balanced_scaled" || state.hijackMode === "balanced_superscale") {
           const dist =
             sp.probs && Array.isArray(sp.allowedValues)
               ? { values: sp.allowedValues, probs: sp.probs }
+              : state.hijackMode === "balanced_superscale"
+              ? window.Board2048Inference.superscaleSpawnDistribution(game.board)
               : scaledSpawnDistribution(game.maxTile);
           for (let i = 0; i < dist.values.length; i++) {
             const v = dist.values[i];
