@@ -1,0 +1,299 @@
+/* MAIN-world hook injected at document_start to hijack new tile spawns in 2048.io. */
+(function () {
+  "use strict";
+
+  if (window.__GAME2048_PAGE_HOOK_INSTALLED__) return;
+  window.__GAME2048_PAGE_HOOK_INSTALLED__ = true;
+
+  let hooked = false;
+  let hijackMode = "off"; // "off" | "balanced_2_4" | "best_2_4" | "best_any"
+  let pendingOneShot = null; // { boardKey, row, col, value, source }
+  const precomputedPlans = new Map(); // boardKey -> { row, col, value, source }
+  const balanceState = { totalSpawns: 0, countFours: 0 };
+
+  function boardKey(board) {
+    let s = "";
+    for (let r = 0; r < 4; r++) {
+      s += board[r][0] + "," + board[r][1] + "," + board[r][2] + "," + board[r][3] + ";";
+    }
+    return s;
+  }
+
+  function extractBoard(grid) {
+    const size = grid.size || 4;
+    const board = [];
+    let occupied = 0;
+    for (let r = 0; r < size; r++) {
+      const row = [];
+      for (let c = 0; c < size; c++) {
+        const col = grid.cells[c];
+        const tile = col ? col[r] : null;
+        const val = tile && typeof tile.value === "number" ? tile.value : 0;
+        if (val > 0) occupied++;
+        row.push(val);
+      }
+      board.push(row);
+    }
+    return { board: board, occupied: occupied };
+  }
+
+  function hasAdjacentMatch(board, r, c, value) {
+    if (r > 0 && board[r - 1][c] === value) return true;
+    if (r < 3 && board[r + 1][c] === value) return true;
+    if (c > 0 && board[r][c - 1] === value) return true;
+    if (c < 3 && board[r][c + 1] === value) return true;
+    return false;
+  }
+
+  function fallbackHeuristicSpawn(board, mode) {
+    const empty = [];
+    let maxTile = 0;
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        const v = board[r][c];
+        if (v === 0) empty.push([r, c]);
+        else if (v > maxTile) maxTile = v;
+      }
+    }
+    if (!empty.length) return null;
+
+    if (mode === "best_any") {
+      // Look for an empty cell adjacent to the largest tile to merge immediately
+      let best = null;
+      for (let i = 0; i < empty.length; i++) {
+        const r = empty[i][0];
+        const c = empty[i][1];
+        const neighbors = [];
+        if (r > 0 && board[r - 1][c] > 0) neighbors.push(board[r - 1][c]);
+        if (r < 3 && board[r + 1][c] > 0) neighbors.push(board[r + 1][c]);
+        if (c > 0 && board[r][c - 1] > 0) neighbors.push(board[r][c - 1]);
+        if (c < 3 && board[r][c + 1] > 0) neighbors.push(board[r][c + 1]);
+        for (let j = 0; j < neighbors.length; j++) {
+          const v = neighbors[j];
+          if (!best || v > best.value) best = { row: r, col: c, value: v, source: "fallback" };
+        }
+      }
+      if (best) return best;
+      return { row: empty[0][0], col: empty[0][1], value: Math.max(4, Math.min(maxTile, 2048)), source: "fallback" };
+    }
+
+    // Mode 1 (balanced_2_4) / Mode 2 (best_2_4) quick heuristic
+    let wantFour = false;
+    if (mode === "balanced_2_4") {
+      const balance = 0.1 * balanceState.totalSpawns - balanceState.countFours;
+      wantFour = balance >= 0.9;
+    }
+    let bestCell = empty[0];
+    let bestScore = -1e9;
+    let bestVal = wantFour ? 4 : 2;
+    const vals = mode === "best_2_4" ? [2, 4] : wantFour ? [4, 2] : [2, 4];
+
+    for (let i = 0; i < empty.length; i++) {
+      const r = empty[i][0];
+      const c = empty[i][1];
+      const isCorner = (r === 0 || r === 3) && (c === 0 || c === 3);
+      for (let vi = 0; vi < vals.length; vi++) {
+        const v = vals[vi];
+        let s = (isCorner ? 3 : 0) + (hasAdjacentMatch(board, r, c, v) ? 10 : 0);
+        if (mode === "balanced_2_4" && v !== (wantFour ? 4 : 2)) s -= 12;
+        if (s > bestScore) {
+          bestScore = s;
+          bestCell = [r, c];
+          bestVal = v;
+        }
+      }
+    }
+    return { row: bestCell[0], col: bestCell[1], value: bestVal, source: "fallback" };
+  }
+
+  function emit(name, detail) {
+    try {
+      window.dispatchEvent(new CustomEvent(name, { detail: detail }));
+    } catch (_err) {
+      // Ignore event errors in non-DOM test environments
+    }
+  }
+
+  function patchEnginePrototype(proto) {
+    if (hooked || typeof proto.addRandomTile !== "function") return;
+    hooked = true;
+    const origAddRandomTile = proto.addRandomTile;
+
+    proto.addRandomTile = function () {
+      if (hijackMode === "off" || !this.grid || !this.grid.cellsAvailable()) {
+        return origAddRandomTile.call(this);
+      }
+
+      const extracted = extractBoard(this.grid);
+      // Leave initial 2 start tiles completely normal
+      if (extracted.occupied < 2) {
+        return origAddRandomTile.call(this);
+      }
+
+      const key = boardKey(extracted.board);
+      let plan = null;
+      if (pendingOneShot && pendingOneShot.boardKey === key) {
+        plan = pendingOneShot;
+        pendingOneShot = null;
+      } else if (precomputedPlans.has(key)) {
+        plan = precomputedPlans.get(key);
+        precomputedPlans.delete(key);
+      } else {
+        plan = fallbackHeuristicSpawn(extracted.board, hijackMode);
+      }
+
+      if (
+        !plan ||
+        plan.row < 0 ||
+        plan.row > 3 ||
+        plan.col < 0 ||
+        plan.col > 3 ||
+        extracted.board[plan.row][plan.col] !== 0 ||
+        !(plan.value > 0)
+      ) {
+        return origAddRandomTile.call(this);
+      }
+
+      const avail = this.grid.availableCells();
+      let targetIdx = -1;
+      for (let i = 0; i < avail.length; i++) {
+        if (avail[i].x === plan.col && avail[i].y === plan.row) {
+          targetIdx = i;
+          break;
+        }
+      }
+      if (targetIdx < 0) {
+        return origAddRandomTile.call(this);
+      }
+
+      // Rigged 2-draw RNG: draw 1 -> value (<0.9 => 2), draw 2 -> exact cell index
+      const origRng = this.rng;
+      let drawCount = 0;
+      this.rng = {
+        next: function () {
+          drawCount++;
+          if (drawCount === 1) return 0.5;
+          return (targetIdx + 0.5) / avail.length;
+        },
+      };
+
+      try {
+        origAddRandomTile.call(this);
+      } finally {
+        this.rng = origRng;
+      }
+
+      const colArr = this.grid.cells[plan.col];
+      const inserted = colArr ? colArr[plan.row] : null;
+      if (inserted) {
+        inserted.value = plan.value;
+        if (plan.value > this.maxTile) {
+          this.maxTile = plan.value;
+        }
+      }
+
+      balanceState.totalSpawns++;
+      if (plan.value === 4) {
+        balanceState.countFours++;
+      }
+
+      emit("__game2048_tile_spawned", {
+        row: plan.row,
+        col: plan.col,
+        value: plan.value,
+        source: plan.source || "nn",
+        boardKey: key,
+        totalSpawns: balanceState.totalSpawns,
+        countFours: balanceState.countFours,
+      });
+    };
+
+    emit("__game2048_hook_ready", { hooked: true });
+  }
+
+  /* Temporary Object.prototype sentinel to capture 2048.io's GameEngine prototype (`an`). */
+  const origDefineProperty = Object.defineProperty;
+  let sentinelActive = true;
+
+  function cleanupSentinel() {
+    if (!sentinelActive) return;
+    sentinelActive = false;
+    try {
+      delete Object.prototype.startTiles;
+    } catch (_err) {
+      // Ignore cleanup failures
+    }
+    try {
+      Object.defineProperty = origDefineProperty;
+    } catch (_err) {
+      // Ignore restore failures
+    }
+  }
+
+  try {
+    origDefineProperty(Object.prototype, "startTiles", {
+      configurable: true,
+      enumerable: false,
+      writable: true,
+      value: undefined,
+    });
+
+    Object.defineProperty = function (target, prop, descriptor) {
+      const res = origDefineProperty(target, prop, descriptor);
+      if (sentinelActive && prop === "startTiles" && target && typeof target === "object") {
+        const proto = Object.getPrototypeOf(target);
+        if (proto && proto !== Object.prototype && typeof proto.addRandomTile === "function") {
+          cleanupSentinel();
+          patchEnginePrototype(proto);
+        }
+      }
+      return res;
+    };
+  } catch (_err) {
+    cleanupSentinel();
+  }
+
+  /* Listen for control events from isolated-world content.js. */
+  window.addEventListener("__game2048_hijack_config", function (e) {
+    const d = (e && e.detail) || {};
+    if (typeof d.mode === "string") hijackMode = d.mode;
+    if (d.resetBalance) {
+      balanceState.totalSpawns = 0;
+      balanceState.countFours = 0;
+      pendingOneShot = null;
+      precomputedPlans.clear();
+    }
+    if (hijackMode === "off") {
+      pendingOneShot = null;
+      precomputedPlans.clear();
+    }
+  });
+
+  window.addEventListener("__game2048_set_spawn_plan", function (e) {
+    const d = e && e.detail;
+    if (!d || typeof d.boardKey !== "string") return;
+    pendingOneShot = {
+      boardKey: d.boardKey,
+      row: d.row,
+      col: d.col,
+      value: d.value,
+      source: d.source || "nn",
+    };
+  });
+
+  window.addEventListener("__game2048_set_precomputed", function (e) {
+    const d = e && e.detail;
+    if (!d || !d.plans || typeof d.plans !== "object") return;
+    precomputedPlans.clear();
+    const keys = Object.keys(d.plans);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const p = d.plans[k];
+      if (p) precomputedPlans.set(k, p);
+    }
+  });
+
+  window.addEventListener("__game2048_hook_ping", function () {
+    if (hooked) emit("__game2048_hook_ready", { hooked: true });
+  });
+})();

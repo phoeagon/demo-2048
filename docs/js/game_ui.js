@@ -1,0 +1,395 @@
+/* Standalone 2048 game controller and DOM renderer matching https://2048.io/ rules. */
+(function (root) {
+  "use strict";
+
+  const Logic = root.Game2048Logic;
+  const KEY_TO_ACTION = {
+    ArrowUp: 0,
+    ArrowRight: 1,
+    ArrowDown: 2,
+    ArrowLeft: 3,
+    w: 0,
+    d: 1,
+    s: 2,
+    a: 3,
+    k: 0,
+    l: 1,
+    j: 2,
+    h: 3,
+  };
+
+  function setupThemeToggle(buttonEl) {
+    const key = "game2048_demo_theme";
+    const apply = (theme) => {
+      document.documentElement.setAttribute("data-theme", theme);
+      if (buttonEl) buttonEl.textContent = theme === "dark" ? "☀" : "☾";
+    };
+    let saved = null;
+    try {
+      saved = localStorage.getItem(key);
+    } catch (_err) {}
+    if (!saved) {
+      saved =
+        window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+          ? "dark"
+          : "light";
+    }
+    apply(saved);
+    if (buttonEl) {
+      buttonEl.addEventListener("click", () => {
+        const cur = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+        const next = cur === "dark" ? "light" : "dark";
+        try {
+          localStorage.setItem(key, next);
+        } catch (_err) {}
+        apply(next);
+      });
+    }
+  }
+
+  function hasMovesAvailable(board) {
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        const v = board[r][c];
+        if (v === 0) return true;
+        if (c < 3 && board[r][c + 1] === v) return true;
+        if (r < 3 && board[r + 1][c] === v) return true;
+      }
+    }
+    return false;
+  }
+
+  function randomFairSpawn(board) {
+    const empty = [];
+    for (let c = 0; c < 4; c++) {
+      for (let r = 0; r < 4; r++) {
+        if (board[r][c] === 0) empty.push([r, c]);
+      }
+    }
+    if (!empty.length) return null;
+    const value = Math.random() < 0.9 ? 2 : 4;
+    const pos = empty[Math.floor(Math.random() * empty.length)];
+    return { row: pos[0], col: pos[1], value: value, source: "fair" };
+  }
+
+  class Game2048UI {
+    constructor(options) {
+      const opts = options || {};
+      this.storagePrefix = opts.storagePrefix || "game2048_clean_";
+      this.onResolveSpawn = opts.onResolveSpawn || null;
+      this.onAfterMove = opts.onAfterMove || null;
+      this.onRestart = opts.onRestart || null;
+      this.onSpawned = opts.onSpawned || null;
+      this.onUserKey = opts.onUserKey || null;
+
+      this.tileLayer = document.getElementById(opts.tileLayerId || "tile-layer");
+      this.scoreEl = document.getElementById(opts.scoreId || "score");
+      this.scoreBoxEl = document.getElementById(opts.scoreBoxId || "score-box");
+      this.bestEl = document.getElementById(opts.bestId || "best-score");
+      this.overlayEl = document.getElementById(opts.overlayId || "game-overlay");
+      this.overlayTextEl = document.getElementById(opts.overlayTextId || "overlay-text");
+      this.keepBtnEl = document.getElementById(opts.keepBtnId || "btn-keep-playing");
+      this.retryBtnEl = document.getElementById(opts.retryBtnId || "btn-retry");
+      this.restartBtnEl = document.getElementById(opts.restartBtnId || "btn-new-game");
+      this.boardContainerEl = document.getElementById(opts.boardId || "board-container");
+
+      this.board = this._emptyBoard();
+      this.score = 0;
+      this.bestScore = this._loadBestScore();
+      this.maxTile = 0;
+      this.won = false;
+      this.keepPlaying = false;
+      this.over = false;
+
+      if (!this._loadState()) {
+        this._initFresh();
+      }
+
+      this._bindEvents();
+      this.render({ gained: 0, spawned: null });
+    }
+
+    _emptyBoard() {
+      return [
+        [0, 0, 0, 0],
+        [0, 0, 0, 0],
+        [0, 0, 0, 0],
+        [0, 0, 0, 0],
+      ];
+    }
+
+    _initFresh() {
+      this.board = this._emptyBoard();
+      this.score = 0;
+      this.maxTile = 0;
+      this.won = false;
+      this.keepPlaying = false;
+      this.over = false;
+      for (let i = 0; i < 2; i++) {
+        const sp = randomFairSpawn(this.board);
+        if (sp) {
+          this.board[sp.row][sp.col] = sp.value;
+          if (sp.value > this.maxTile) this.maxTile = sp.value;
+        }
+      }
+      this._saveState();
+    }
+
+    _loadBestScore() {
+      try {
+        return parseInt(localStorage.getItem(this.storagePrefix + "best"), 10) || 0;
+      } catch (_err) {
+        return 0;
+      }
+    }
+
+    _saveBestScore() {
+      try {
+        localStorage.setItem(this.storagePrefix + "best", String(this.bestScore));
+      } catch (_err) {}
+    }
+
+    _loadState() {
+      try {
+        const raw = localStorage.getItem(this.storagePrefix + "state");
+        if (!raw) return false;
+        const parsed = JSON.parse(raw);
+        if (!parsed || !Array.isArray(parsed.board) || parsed.board.length !== 4) return false;
+        this.board = parsed.board.map((r) => r.slice(0, 4).map((v) => Number(v) || 0));
+        this.score = Number(parsed.score) || 0;
+        this.won = Boolean(parsed.won);
+        this.keepPlaying = Boolean(parsed.keepPlaying);
+        this.over = Boolean(parsed.over);
+        this.maxTile = 0;
+        for (let r = 0; r < 4; r++) {
+          for (let c = 0; c < 4; c++) {
+            if (this.board[r][c] > this.maxTile) this.maxTile = this.board[r][c];
+          }
+        }
+        return true;
+      } catch (_err) {
+        return false;
+      }
+    }
+
+    _saveState() {
+      try {
+        if (this.over) {
+          localStorage.removeItem(this.storagePrefix + "state");
+        } else {
+          localStorage.setItem(
+            this.storagePrefix + "state",
+            JSON.stringify({
+              board: this.board,
+              score: this.score,
+              won: this.won,
+              keepPlaying: this.keepPlaying,
+              over: this.over,
+            })
+          );
+        }
+      } catch (_err) {}
+    }
+
+    isTerminated() {
+      return this.over || (this.won && !this.keepPlaying);
+    }
+
+    continuePlaying() {
+      this.keepPlaying = true;
+      this._saveState();
+      this.render({ gained: 0, spawned: null });
+    }
+
+    restart(isUser) {
+      this._initFresh();
+      this.render({ gained: 0, spawned: null });
+      if (this.onRestart) this.onRestart(Boolean(isUser));
+    }
+
+    move(action, options) {
+      const opts = options || {};
+      if (this.isTerminated()) return { moved: false };
+      const after = Logic.slideBoard(this.board, action);
+      if (!after.moved) return { moved: false };
+
+      this.board = after.board;
+      this.score += after.gained;
+      if (this.score > this.bestScore) {
+        this.bestScore = this.score;
+        this._saveBestScore();
+      }
+      if (after.maxTile > this.maxTile) this.maxTile = after.maxTile;
+      const prevWon = this.won;
+      if (after.wonHit) this.won = true;
+
+      let spawn = opts.explicitSpawn || null;
+      if (!spawn && this.onResolveSpawn) {
+        spawn = this.onResolveSpawn(this.board);
+      }
+      if (
+        !spawn ||
+        spawn.row < 0 ||
+        spawn.row > 3 ||
+        spawn.col < 0 ||
+        spawn.col > 3 ||
+        this.board[spawn.row][spawn.col] !== 0
+      ) {
+        spawn = randomFairSpawn(this.board);
+      }
+
+      if (spawn) {
+        this.board[spawn.row][spawn.col] = spawn.value;
+        if (spawn.value > this.maxTile) this.maxTile = spawn.value;
+        if (this.onSpawned) this.onSpawned(spawn);
+      }
+
+      if (!hasMovesAvailable(this.board)) {
+        this.over = true;
+      }
+
+      this._saveState();
+      this.render({ gained: after.gained, spawned: spawn });
+      if (this.onAfterMove) {
+        this.onAfterMove({
+          action: action,
+          board: this.board,
+          score: this.score,
+          gained: after.gained,
+          won: this.won,
+          justWon: this.won && !prevWon,
+          over: this.over,
+          spawn: spawn,
+          fromUser: Boolean(opts.fromUser),
+        });
+      }
+      return {
+        moved: true,
+        gained: after.gained,
+        won: this.won,
+        justWon: this.won && !prevWon,
+        over: this.over,
+        spawn: spawn,
+      };
+    }
+
+    render(meta) {
+      const info = meta || {};
+      this.scoreEl.textContent = String(this.score);
+      this.bestEl.textContent = String(this.bestScore);
+
+      if (info.gained > 0 && this.scoreBoxEl) {
+        const old = this.scoreBoxEl.querySelector(".score-addition");
+        if (old) old.remove();
+        const add = document.createElement("div");
+        add.className = "score-addition";
+        add.textContent = "+" + info.gained;
+        this.scoreBoxEl.appendChild(add);
+      }
+
+      // Render tiles directly with CSS grid-matched transforms
+      const frag = document.createDocumentFragment();
+      const sp = info.spawned;
+      for (let r = 0; r < 4; r++) {
+        for (let c = 0; c < 4; c++) {
+          const v = this.board[r][c];
+          if (!v) continue;
+          const tile = document.createElement("div");
+          const classes = ["tile", "tile-" + v];
+          if (v > 2048) classes.push("tile-super");
+          if (sp && sp.row === r && sp.col === c) classes.push("tile-new");
+          tile.className = classes.join(" ");
+          tile.style.transform =
+            "translate(calc(" +
+            c +
+            " * (100% + var(--gap))), calc(" +
+            r +
+            " * (100% + var(--gap))))";
+
+          const inner = document.createElement("div");
+          inner.className = "tile-inner";
+          inner.textContent = String(v);
+          tile.appendChild(inner);
+          frag.appendChild(tile);
+        }
+      }
+      this.tileLayer.innerHTML = "";
+      this.tileLayer.appendChild(frag);
+
+      // Update overlay
+      if (this.over) {
+        this.overlayEl.className = "game-overlay visible";
+        this.overlayTextEl.textContent = "Game Over";
+        if (this.keepBtnEl) this.keepBtnEl.style.display = "none";
+      } else if (this.won && !this.keepPlaying) {
+        this.overlayEl.className = "game-overlay visible won";
+        this.overlayTextEl.textContent = "You Win!";
+        if (this.keepBtnEl) this.keepBtnEl.style.display = "";
+      } else {
+        this.overlayEl.className = "game-overlay";
+      }
+    }
+
+    _bindEvents() {
+      if (this.restartBtnEl) {
+        this.restartBtnEl.addEventListener("click", () => this.restart(true));
+      }
+      if (this.retryBtnEl) {
+        this.retryBtnEl.addEventListener("click", () => this.restart(true));
+      }
+      if (this.keepBtnEl) {
+        this.keepBtnEl.addEventListener("click", () => this.continuePlaying());
+      }
+
+      document.addEventListener("keydown", (e) => {
+        if (e.altKey || e.ctrlKey || e.metaKey) return;
+        const tag = (e.target && e.target.tagName ? e.target.tagName : "").toLowerCase();
+        if (tag === "input" || tag === "textarea" || tag === "select") return;
+        const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+        if (k === "r") {
+          e.preventDefault();
+          this.restart(true);
+          return;
+        }
+        const act = KEY_TO_ACTION[k];
+        if (act !== undefined) {
+          e.preventDefault();
+          if (this.onUserKey) this.onUserKey(act);
+          this.move(act, { fromUser: true });
+        }
+      });
+
+      if (this.boardContainerEl) {
+        let sx = 0;
+        let sy = 0;
+        this.boardContainerEl.addEventListener(
+          "touchstart",
+          (e) => {
+            if (e.touches.length !== 1) return;
+            sx = e.touches[0].clientX;
+            sy = e.touches[0].clientY;
+          },
+          { passive: true }
+        );
+        this.boardContainerEl.addEventListener(
+          "touchend",
+          (e) => {
+            if (e.changedTouches.length !== 1) return;
+            const dx = e.changedTouches[0].clientX - sx;
+            const dy = e.changedTouches[0].clientY - sy;
+            const ax = Math.abs(dx);
+            const ay = Math.abs(dy);
+            if (Math.max(ax, ay) < 18) return;
+            const act = ax > ay ? (dx > 0 ? 1 : 3) : dy > 0 ? 2 : 0;
+            if (this.onUserKey) this.onUserKey(act);
+            this.move(act, { fromUser: true });
+          },
+          { passive: true }
+        );
+      }
+    }
+  }
+
+  root.Game2048UI = Game2048UI;
+  root.setupThemeToggle = setupThemeToggle;
+})(typeof globalThis !== "undefined" ? globalThis : this);

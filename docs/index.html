@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>2048</title>
+    <link rel="stylesheet" href="./css/style.css" />
+  </head>
+  <body>
+    <main class="page-wrap clean">
+      <div class="game-column">
+        <header class="topbar">
+          <div class="title-block">
+            <h1>2048</h1>
+          </div>
+          <div class="scores-row">
+            <div class="score-box" id="score-box">
+              <div class="score-label">Score</div>
+              <div class="score-value" id="score">0</div>
+            </div>
+            <div class="score-box">
+              <div class="score-label">Best</div>
+              <div class="score-value" id="best-score">0</div>
+            </div>
+          </div>
+        </header>
+
+        <div class="subbar">
+          <div class="tagline">Join the tiles, get to <strong>2048!</strong></div>
+          <div class="subbar-actions">
+            <button class="btn icon-only" id="btn-theme" title="Toggle theme" aria-label="Toggle theme">☾</button>
+            <button class="btn" id="btn-new-game">New Game</button>
+          </div>
+        </div>
+
+        <section class="board-container" id="board-container" aria-label="2048 game board">
+          <div class="grid-bg">
+            <div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div>
+            <div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div>
+            <div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div>
+            <div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div>
+          </div>
+          <div class="tile-layer" id="tile-layer"></div>
+          <div class="game-overlay" id="game-overlay">
+            <p id="overlay-text">Game Over</p>
+            <div class="overlay-buttons">
+              <button class="btn accent" id="btn-keep-playing">Keep Going</button>
+              <button class="btn" id="btn-retry">Try Again</button>
+            </div>
+          </div>
+        </section>
+
+        <footer class="footer">
+          <div>Use <strong>Arrow keys</strong>, <strong>WASD</strong>, or swipe to move.</div>
+          <div>
+            Balanced 2/4 spawn mode
+            <span class="sep">·</span>
+            <a href="./lab.html">AI Lab &amp; Customization →</a>
+          </div>
+        </footer>
+      </div>
+    </main>
+
+    <script src="./js/game_logic.js"></script>
+    <script src="./js/game_ui.js"></script>
+    <script src="./js/app_default.js"></script>
+  </body>
+</html>

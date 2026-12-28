@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>2048.io AI Player</title>
+    <style>
+      body {
+        width: 240px;
+        margin: 0;
+        padding: 12px;
+        background: #1c1917;
+        color: #f5f0e6;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-size: 12px;
+      }
+      h1 {
+        margin: 0 0 8px 0;
+        font-size: 15px;
+        color: #edc22e;
+      }
+      .meta {
+        background: rgba(255, 255, 255, 0.06);
+        border-radius: 8px;
+        padding: 8px 10px;
+        margin-bottom: 10px;
+        line-height: 1.55;
+      }
+      .row { display: flex; justify-content: space-between; gap: 8px; }
+      .k { color: #b8aea2; }
+      .v { font-weight: 600; font-variant-numeric: tabular-nums; }
+      button {
+        width: 100%;
+        padding: 8px;
+        border: none;
+        border-radius: 7px;
+        background: #edc22e;
+        color: #1c1917;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      button:hover { background: #f2cf4e; }
+      .tip { margin-top: 8px; font-size: 11px; color: #9c9286; line-height: 1.4; }
+    </style>
+  </head>
+  <body>
+    <h1>2048.io AI Player</h1>
+    <div class="meta" id="meta">Loading checkpoint metadata...</div>
+    <button id="open-btn">Open 2048.io</button>
+    <div class="tip">
+      Use the floating panel on <b>2048.io</b> for Step, Play/Pause, Fast-Forward, +10/+50 Burst, and Expectimax Hint.
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>

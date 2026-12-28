@@ -79,9 +79,11 @@ class TrainConfig:
     replay_capacity: int = 200_000
     augment_symmetry: bool = True
 
-    eps_start: float = 0.15
+    eps_start: float = 0.12
     eps_end: float = 0.005
-    eps_decay_steps: int = 300_000
+    eps_decay_steps: int = 150_000
+    stratified_eps: bool = True
+    use_amp: bool = True
 
     eval_every_steps: int = 25_000
     eval_episodes: int = 20
@@ -173,18 +175,51 @@ PRESETS: dict[str, tuple[ModelConfig, TrainConfig]] = {
             use_line_context=True,
         ),
         TrainConfig(
-            num_envs=16,
+            num_envs=32,
             total_env_steps=1_000_000,
             warmup_steps=10_000,
-            train_every_env_steps=16,
-            updates_per_step=4,
+            train_every_env_steps=32,
+            updates_per_step=2,
             batch_size=256,
             lr=3e-4,
             min_lr=3e-5,
             replay_capacity=200_000,
-            eps_start=0.15,
+            eps_start=0.12,
             eps_end=0.005,
-            eps_decay_steps=300_000,
+            eps_decay_steps=150_000,
+            stratified_eps=True,
+            use_amp=True,
+            eval_every_steps=25_000,
+            eval_episodes=20,
+            log_every_steps=5_000,
+            device="auto",
+        ),
+    ),
+    "m4_2": (
+        ModelConfig(
+            channels=128,
+            num_blocks=4,
+            head_channels=32,
+            head_hidden=128,
+            norm_groups=8,
+            use_line_context=True,
+        ),
+        TrainConfig(
+            num_envs=32,
+            total_env_steps=1_000_000,
+            warmup_steps=10_000,
+            train_every_env_steps=32,
+            updates_per_step=2,
+            batch_size=256,
+            gamma=0.995,
+            lr=3e-4,
+            min_lr=3e-5,
+            replay_capacity=200_000,
+            eps_start=0.12,
+            eps_end=0.005,
+            eps_decay_steps=150_000,
+            stratified_eps=True,
+            use_amp=True,
             eval_every_steps=25_000,
             eval_episodes=20,
             log_every_steps=5_000,
@@ -204,8 +239,8 @@ PRESETS: dict[str, tuple[ModelConfig, TrainConfig]] = {
             num_envs=32,
             total_env_steps=5_000_000,
             warmup_steps=25_000,
-            train_every_env_steps=16,
-            updates_per_step=4,
+            train_every_env_steps=32,
+            updates_per_step=2,
             batch_size=512,
             lr=2e-4,
             min_lr=1e-5,
@@ -213,7 +248,9 @@ PRESETS: dict[str, tuple[ModelConfig, TrainConfig]] = {
             gamma=0.995,
             eps_start=0.12,
             eps_end=0.002,
-            eps_decay_steps=1_000_000,
+            eps_decay_steps=500_000,
+            stratified_eps=True,
+            use_amp=True,
             eval_every_steps=50_000,
             eval_episodes=40,
             eval_symmetry_avg=True,

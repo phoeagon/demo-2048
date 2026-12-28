@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>2048 AI Lab — Full Customization</title>
+    <link rel="stylesheet" href="./css/style.css" />
+  </head>
+  <body>
+    <main class="page-wrap">
+      <div class="lab-layout">
+        <div class="game-column">
+          <header class="topbar">
+            <div class="title-block">
+              <h1>2048</h1>
+              <p class="subtitle">AI Lab · <a href="./index.html">← Clean Balanced 2048</a></p>
+            </div>
+            <div class="scores-row">
+              <div class="score-box" id="score-box">
+                <div class="score-label">Score</div>
+                <div class="score-value" id="score">0</div>
+              </div>
+              <div class="score-box">
+                <div class="score-label">Best</div>
+                <div class="score-value" id="best-score">0</div>
+              </div>
+            </div>
+          </header>
+
+          <div class="subbar">
+            <div class="tagline">Play manually or let the neural net take over.</div>
+            <div class="subbar-actions">
+              <button class="btn icon-only" id="btn-theme" title="Toggle theme" aria-label="Toggle theme">☾</button>
+              <button class="btn" id="btn-new-game">New Game</button>
+            </div>
+          </div>
+
+          <section class="board-container" id="board-container" aria-label="2048 game board">
+            <div class="grid-bg">
+              <div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div>
+              <div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div>
+              <div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div>
+              <div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div>
+            </div>
+            <div class="tile-layer" id="tile-layer"></div>
+            <div class="game-overlay" id="game-overlay">
+              <p id="overlay-text">Game Over</p>
+              <div class="overlay-buttons">
+                <button class="btn accent" id="btn-keep-playing">Keep Going</button>
+                <button class="btn" id="btn-retry">Try Again</button>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <aside class="lab-panel" aria-label="AI Lab Controls">
+          <div class="panel-header">
+            <h2>AI &amp; Spawn Lab</h2>
+            <span class="badge" id="model-badge">loading...</span>
+          </div>
+
+          <div class="ctrl-grid-3">
+            <button class="btn small" id="btn-step" title="Single AI Step (.)">▶| Step</button>
+            <button class="btn small accent" id="btn-play" title="Play / Pause (Space)">▶ Play</button>
+            <button class="btn small" id="btn-ff" title="Fast-Forward (F)">⏩ FF</button>
+          </div>
+
+          <div class="ctrl-grid-4">
+            <button class="btn small" id="btn-b10">+10</button>
+            <button class="btn small" id="btn-b50">+50</button>
+            <button class="btn small" id="btn-hint">Hint</button>
+            <button class="btn small" id="btn-reset-bal" title="Reset 2/4 balance stats">↺ Stats</button>
+          </div>
+
+          <div class="field-row">
+            <label for="sel-mode">Search</label>
+            <select id="sel-mode">
+              <option value="1ply">1-Ply (Fast)</option>
+              <option value="1ply_d4">1-Ply + D4 (8×)</option>
+              <option value="2ply">2-Ply Expectimax</option>
+            </select>
+          </div>
+
+          <div class="field-row">
+            <label for="sel-hijack">Spawn</label>
+            <select id="sel-hijack">
+              <option value="balanced_2_4" selected>1: Balanced 2/4 (~90/10)</option>
+              <option value="off">Off (Fair 90/10 RNG)</option>
+              <option value="best_2_4">2: Best 2 or 4</option>
+              <option value="best_any">3: Best Any Tile</option>
+            </select>
+          </div>
+
+          <div class="field-row">
+            <label for="rng-speed">Delay</label>
+            <input type="range" id="rng-speed" min="0" max="500" step="10" value="80" />
+            <span id="lbl-speed" style="min-width: 40px; text-align: right;">80ms</span>
+          </div>
+
+          <div class="checks-row">
+            <label><input type="checkbox" id="chk-continue" checked />Auto-continue 2048</label>
+            <label><input type="checkbox" id="chk-restart" />Auto-restart</label>
+          </div>
+
+          <div class="bars" id="bars">
+            <div class="bar-cell" data-a="0">
+              <div class="bar-track"><div class="bar-fill" style="height:0%"></div></div>
+              <div class="bar-dir">↑</div>
+              <div class="bar-val">—</div>
+            </div>
+            <div class="bar-cell" data-a="1">
+              <div class="bar-track"><div class="bar-fill" style="height:0%"></div></div>
+              <div class="bar-dir">→</div>
+              <div class="bar-val">—</div>
+            </div>
+            <div class="bar-cell" data-a="2">
+              <div class="bar-track"><div class="bar-fill" style="height:0%"></div></div>
+              <div class="bar-dir">↓</div>
+              <div class="bar-val">—</div>
+            </div>
+            <div class="bar-cell" data-a="3">
+              <div class="bar-track"><div class="bar-fill" style="height:0%"></div></div>
+              <div class="bar-dir">←</div>
+              <div class="bar-val">—</div>
+            </div>
+          </div>
+
+          <div class="status-box">
+            <div class="status-line">
+              <span id="status-main">Loading model...</span>
+              <strong id="status-moves">#0</strong>
+            </div>
+            <div class="status-line">
+              <span id="spawn-last">Last spawn: —</span>
+              <span id="spawn-balance">4s: —</span>
+            </div>
+          </div>
+
+          <div class="meta-card" id="meta-card">
+            <div>Steps: <strong id="m-steps">—</strong></div>
+            <div>Eval Avg: <strong id="m-mean">—</strong></div>
+            <div>Eval Max: <strong id="m-max">—</strong></div>
+            <div>2048 Rate: <strong id="m-r2048">—</strong></div>
+            <div>Params: <strong id="m-params">—</strong></div>
+            <div>Format: <strong>fp16 local</strong></div>
+          </div>
+        </aside>
+      </div>
+
+      <footer class="footer">
+        Shortcuts: <strong>Space</strong> Play/Pause · <strong>.</strong> Step · <strong>F</strong> Fast-Forward · <strong>R</strong> New Game
+        <span class="sep">·</span>
+        <a href="./index.html">Clean Demo</a>
+      </footer>
+    </main>
+
+    <script src="./js/game_logic.js"></script>
+    <script src="./js/game_ui.js"></script>
+    <script src="./js/app_lab.js"></script>
+  </body>
+</html>

@@ -1,6 +1,38 @@
-# 2048 (`2048.io`-Faithful Python Engine & RL Environment)
+# 2048 — Faithful `2048.io` Engine, Afterstate Double-TD AI, Web Demos & Chrome Extension
 
-A standalone, zero-dependency Python implementation of 2048 verified directly against the bundled JavaScript engine served by [https://2048.io/](https://2048.io/) (`assets/index-Cd1jmwBe.js`). Designed for neural network training, reinforcement learning, expectimax/MCTS planning, and parity verification.
+A standalone Python implementation of 2048 verified verbatim against [https://2048.io/](https://2048.io/) (`assets/index-Cd1jmwBe.js`), paired with a PyTorch **Afterstate Double-TD** neural network training pipeline, **two GitHub Pages browser demos** (zero backend), and a **Manifest V3 Chrome extension** for `2048.io`.
+
+## Live Browser Demos (GitHub Pages)
+
+Both demos run the exported 1M-step **`float16` neural network (2.42 MB)** locally inside a Web Worker:
+
+1. **Clean 2048 (`docs/index.html`) — Default**
+   - Distraction-free classic 2048 interface (light/dark mode, touch/Arrow/WASD/hjkl support).
+   - Uses **Balanced 2/4** neural-network spawning (~90% `2` / ~10% `4`, saving lethal spots and rebalancing back) with **no extra AI UI or customization controls**.
+2. **Full AI & Spawn Lab (`docs/lab.html`)**
+   - Interactive AI playback: **Step** (`.`), **Play / Pause** (`Space`), **Fast-Forward** (`F`), **+10 / +50 Burst**, **Hint** + 4-direction Q-value bars (`↑ → ↓ ←`).
+   - Search modes: `1-Ply (Fast)`, `1-Ply + D4 (8×)`, `2-Ply Expectimax` (with leaf deduplication).
+   - All 4 tile generation modes: `1: Balanced 2/4 (~90/10)` (default), `Off (Fair RNG)`, `2: Best 2 or 4`, `3: Best Any Tile`.
+   - `Auto-continue 2048`, `Auto-restart`, live `4s%` balance stats, and checkpoint metadata card.
+
+Preview locally:
+```bash
+python3 -m http.server -d docs 8080
+# Clean demo: http://localhost:8080/
+# Full lab:   http://localhost:8080/lab.html
+```
+
+## Latest Trained Checkpoint (1,000,016 Steps)
+
+Trained with `Board2048Net` (**1,266,881 params**, `128ch`, `4` residual blocks, row/column line-context stem, `gamma=0.995`, Afterstate Double-TD + $D_4$ augmentation) on Apple M4 (`mps`, ~190–210 fps):
+
+| Metric (1-ply greedy, 20 eps) | Value |
+| --- | ---: |
+| Mean score | **17,209.2** |
+| Median score | **14,086.0** |
+| Max score | **34,596** |
+| Reach `512` / `1024` / `2048` | **90%** / **75%** / **35%** |
+| Exported `float16` size / max error | **2.42 MB** / **0.000669** |
 
 ## Verified `https://2048.io/` Rules
 
@@ -11,138 +43,78 @@ Every ambiguous rule below was extracted directly from `https://2048.io/assets/i
 | **Board size & start** | 4×4 grid (`cells[x][y]`). Spawns `startTiles = 2` random tiles on distinct empty cells. Initial `score = 0`, `won = false`, `over = false`, `keepPlaying = false`. |
 | **Action encoding** | `0 = UP`, `1 = RIGHT`, `2 = DOWN`, `3 = LEFT`. |
 | **New tile value distribution** | `rng.next() < 0.9 ? 2 : 4` (**90% `2`, 10% `4`**). |
-| **New tile location** | **Uniform random** over all currently empty cells (`cells[Math.floor(rng.next() * cells.length)]`). RNG draws the **value first**, then selects the cell from empty cells traversed column-major (`x = 0..3` outer, `y = 0..3` inner). |
-| **No-op / illegal move** | If no tile slides or merges (`moved == false`), **no new tile spawns** and score/state stay unchanged. |
-| **3 consecutive equal tiles** | Traversal starts from the leading (destination) edge toward the trailing edge, so the **two tiles closest to the move direction merge**: moving RIGHT on `[2, 2, 2, 0]` → `[0, 0, 2, 4]`; moving LEFT on `[0, 2, 2, 2]` → `[4, 2, 0, 0]`. |
-| **4 consecutive equal tiles** | Merges into two independent pairs: `[2, 2, 2, 2]` LEFT → `[4, 4, 0, 0]` (`+8`), RIGHT → `[0, 0, 4, 4]` (`+8`). |
-| **No double-merging (chaining)** | A tile created by a merge sets `mergedFrom` and cannot merge again during the same move: `[4, 2, 2, 0]` RIGHT → `[0, 0, 4, 4]` (`+4`), **not** `[0, 0, 0, 8]`. |
-| **Scoring** | Each merge of two `v` tiles creates `2v` and adds **`2v`** to `score`. Spawning tiles adds `0`. |
-| **Winning at 2048** | Creating a `2048` tile sets `won = true` (`justWon = true` only on that move). **A new tile still spawns and `movesAvailable()` still runs on the winning move.** |
-| **Keep playing / termination** | `isTerminated = over \|\| (won && !keepPlaying)`. While terminated, `move()` is a no-op until `continuePlaying()` sets `keepPlaying = true`. |
-| **Game over** | Checked after every valid move + spawn: `over = true` iff there are **no empty cells** AND **no orthogonally adjacent equal tiles**. |
+| **New tile location** | **Uniform random** over all currently empty cells. RNG draws the **value first**, then selects from empty cells traversed column-major (`x = 0..3` outer, `y = 0..3` inner). |
+| **No-op / illegal move** | If no tile slides or merges (`moved == false`), **no new tile spawns**. |
+| **3 consecutive equal tiles** | Traversal starts from the leading edge, so the **two tiles closest to the move direction merge**: RIGHT `[2, 2, 2, 0]` → `[0, 0, 2, 4]`; LEFT `[0, 2, 2, 2]` → `[4, 2, 0, 0]`. |
+| **4 consecutive equal tiles** | Merges into two independent pairs: `[2, 2, 2, 2]` LEFT → `[4, 4, 0, 0]` (`+8`). |
+| **No double-merging (chaining)** | Merged tiles set `mergedFrom` and cannot merge again in the same move: `[4, 2, 2, 0]` RIGHT → `[0, 0, 4, 4]` (`+4`). |
+| **Scoring** | Merging two `v` tiles creates `2v` and adds **`2v`** to `score`. |
+| **Winning at 2048** | Sets `won = true` (`justWon = true` only on that move). A new tile **still spawns** and `movesAvailable()` **still runs** on the winning move. |
+| **Keep playing / termination** | `isTerminated = over \|\| (won && !keepPlaying)`. Moves are no-ops until `continuePlaying()`. |
+| **Game over** | `over = true` iff there are **no empty cells** AND **no orthogonally adjacent equal tiles**. |
 
-## Quick Start
+## Quick Start (Python Engine & Training)
 
-### Core Engine (`Game2048`)
+### Core Engine (`Game2048`) & RL Env (`Env2048`)
+Core `game2048` has **zero required dependencies** (Python ≥ 3.9):
 
 ```python
-from game2048 import Action, Game2048
+from game2048 import Action, Env2048, Game2048, possible_spawns
 
 game = Game2048(seed=42)
 result = game.move(Action.LEFT)
-print(result)
 print(game.render_ascii())
-```
 
-### RL / Neural Network Environment (`Env2048`)
-
-`Env2048` follows a Gymnasium-style API without requiring `gymnasium`. It defaults to `keep_playing=True` so agents continue past 2048 while still reporting `won` and `just_won` in `info`. When `numpy` is installed, observations are returned as `np.ndarray`; otherwise pure Python nested lists are returned (zero required dependencies).
-
-```python
-from game2048 import Env2048
-
-env = Env2048(
-    seed=42,
-    obs_mode="one_hot",        # "exponents" | "values" | "one_hot" | "normalized_log2"
-    reward_mode="log2_score",  # "score" | "log2_score"
-    illegal_move_mode="noop",  # "noop" | "terminate" | "raise"
-)
+env = Env2048(seed=42, obs_mode="one_hot", reward_mode="log2_score")
 obs, info = env.reset()
-mask = info["legal_action_mask"]  # [UP, RIGHT, DOWN, LEFT]
-action = mask.index(True)
-obs, reward, terminated, truncated, info = env.step(action)
+obs, reward, terminated, truncated, info = env.step(info["legal_action_mask"].index(True))
 ```
 
-### Batched Environments (`VectorEnv2048`)
-
-```python
-from game2048 import VectorEnv2048
-
-vec = VectorEnv2048(num_envs=8, seed=123, obs_mode="exponents")
-obs_batch, info_batch = vec.reset()
-actions = [m.index(True) for m in vec.legal_action_masks()]
-obs_batch, rewards, terminateds, truncateds, infos = vec.step(actions, auto_reset=True)
-```
-
-### Afterstate & Exact Chance-Node Planning (Expectimax / MCTS)
-
-```python
-from game2048 import Game2048, possible_spawns
-
-game = Game2048(seed=7)
-for action in game.legal_actions():
-    after = game.afterstate(action)
-    chances = possible_spawns(after.board)  # exact (next_board, probability) pairs
-    # sum(prob for _, prob in chances) == 1.0
-```
-
-## Interactive CLI
-
-Play in the terminal using Arrow keys, WASD, or Vim (`hjkl`):
-
-```bash
-python3 -m game2048 --seed 42
-```
-
-Options: `--size 4`, `--seed INT`, `--keep-playing`.
-
-## Neural Network & Training Pipeline
-
-Under `game2048/nn/` is a PyTorch **Afterstate Double-TD** value network and training pipeline built specifically for 4×4 2048:
-
-- **Afterstate Value Learning (`V(s')`)**: Evaluates the deterministic post-slide, pre-spawn board instead of raw `Q(s, a)`, eliminating random-spawn variance from the value target. Picks $a^* = \arg\max_a [r_{\text{scaled}}(s, a) + \gamma V_\theta(\text{afterstate}(s, a))]$.
-- **Architecture (`Board2048Net`)**: One-hot encodes integer exponent boards `(B, 4, 4)` into `18` channels (`0` = empty through `2^17 = 131072`). Uses a **multi-scale stem** combining `3×3` local conv + `1×4` full-row conv + `4×1` full-column conv, followed by `GroupNorm` + `SiLU` residual blocks and a compact scalar value head.
-- **Training stability**: Compact `uint8` replay buffer (~101 bytes/transition), NaN-safe Double-TD with `SmoothL1Loss(beta=1.0)`, exact **$D_4$ (8-way) symmetry augmentation** using MPS-safe ops, `reward_scale = 1/2048`, `AdamW` + cosine LR decay, gradient clipping, and Polyak EMA target updates.
-- **Evaluation**: Supports 1-ply greedy, 8-way symmetry averaging (`--eval-symmetry-avg`), and exact **2-ply expectimax** over `possible_spawns` (`--eval-depth 2`).
-
-### Install Training Dependencies
-
-Core `game2048` remains zero-dependency. Install PyTorch + NumPy in a virtual environment to train:
+### Training Pipeline (`game2048/nn/`)
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[train]"
+
+# Train on Apple M4 (MPS) / CUDA / CPU
+game2048-train --preset default_m4 --save-dir checkpoints/run1
+
+# Evaluate with 2-ply expectimax
+game2048-train --eval-only --resume checkpoints/run1/best.pt --eval-depth 2 --eval-episodes 20
+
+# Export updated weights to both the Chrome extension and GitHub Pages demos
+python -m game2048.nn.export_web --checkpoint checkpoints/run1/best.pt --out chrome_extension/model
+python -m game2048.nn.export_web --checkpoint checkpoints/run1/best.pt --out docs/model --icons-dir ""
 ```
 
-### Train, Resume, and Evaluate
+| Parameter | `fast_cpu` | `default_m4` | `m4_2` | `strong` |
+| --- | ---: | ---: | ---: | ---: |
+| `channels` / `num_blocks` | `64` / `2` | `128` / `4` | `128` / `4` | `192` / `6` |
+| `num_envs` | `8` | `32` | `32` | `32` |
+| `train_every` / `updates_per_step` | `16` / `2` | `32` / `2` | `32` / `2` | `32` / `2` |
+| `batch_size` | `128` | `256` | `256` | `512` |
+| `lr` → `min_lr` | `5e-4` → `5e-5` | `3e-4` → `3e-5` | `3e-4` → `3e-5` | `2e-4` → `1e-5` |
+| `gamma` | `0.99` | `0.99` | `0.995` | `0.995` |
+| `eps_start` → `eps_end` | `0.15` → `0.01` | `0.12` → `0.005` | `0.12` → `0.005` | `0.12` → `0.002` |
+| `stratified_eps` | `True` | `True` | `True` | `True` |
 
-```bash
-# Recommended preset for Apple Silicon (M4 / MPS) or GPU (auto-detects cuda -> mps -> cpu)
-python3 -m game2048.nn.train --preset default_m4 --save-dir checkpoints/run1
+## Chrome Extension (`chrome_extension/`)
 
-# Resume from latest checkpoint
-python3 -m game2048.nn.train --preset default_m4 --resume checkpoints/run1/latest.pt --total-steps 2000000
+Runs the same local `float16` neural network directly on `https://2048.io/` with Step, Play/Pause, Fast-Forward, +10/+50 Burst, Hint, and all 3 Tile Hijack modes (via a `MAIN`-world `document_start` hook).
 
-# Evaluate best checkpoint with 2-ply expectimax + 8-way symmetry averaging
-python3 -m game2048.nn.train --eval-only --resume checkpoints/run1/best.pt --eval-depth 2 --eval-episodes 50 --eval-symmetry-avg
-```
-
-### Suggested Starting Hyperparameters
-
-| Parameter | `fast_cpu` | `default_m4` | `strong` |
-| --- | ---: | ---: | ---: |
-| `channels` / `num_blocks` | `64` / `2` | `128` / `4` | `192` / `6` |
-| `head_channels` / `head_hidden` | `16` / `64` | `32` / `128` | `32` / `256` |
-| `num_envs` | `8` | `16` | `32` |
-| `total_env_steps` | `200,000` | `1,000,000` | `5,000,000` |
-| `warmup_steps` | `4,000` | `10,000` | `25,000` |
-| `batch_size` | `128` | `256` | `512` |
-| `lr` → `min_lr` | `5e-4` → `5e-5` | `3e-4` → `3e-5` | `2e-4` → `1e-5` |
-| `gamma` | `0.99` | `0.99` | `0.995` |
-| `replay_capacity` | `50,000` | `200,000` | `500,000` |
-| `eps_start` → `eps_end` | `0.15` → `0.01` | `0.15` → `0.005` | `0.12` → `0.002` |
-| `eps_decay_steps` | `100,000` | `300,000` | `1,000,000` |
-| `target_tau` / `huber_beta` | `0.005` / `1.0` | `0.005` / `1.0` | `0.005` / `1.0` |
+1. Open `chrome://extensions` and enable **Developer mode**
+2. Click **Load unpacked** → select `chrome_extension/`
+3. Open or **refresh** [https://2048.io/](https://2048.io/)
 
 ## Running Tests
-
-The suite uses Python's standard `unittest` module and includes:
-- Core mechanics & edge-case tests (`tests/test_engine.py`)
-- Differential fuzz tests against a verbatim transcription of `https://2048.io/assets/index-Cd1jmwBe.js` over 320 full games + statistical distribution checks over 40,000 spawns (`tests/test_parity_2048io.py`)
-- RL environment, encoding, and batched vector-env tests (`tests/test_env.py`)
-- Neural network config, $D_4$ symmetry equivariance, and optional PyTorch tests (`tests/test_nn.py` — PyTorch tests run automatically when `torch` is installed)
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
+
+Includes core mechanics (`test_engine.py`), RL environments (`test_env.py`), 320-game differential fuzzing & 40,000-trial statistical checks against verbatim `2048.io` logic (`test_parity_2048io.py`), neural net & $D_4$ equivariance (`test_nn.py`), JS-vs-PyTorch parity & `page_hook.js` capture via macOS `jsc` (`test_extension_parity.py`), and GitHub Pages demo checks (`test_docs_demo.py`).
+
+## License
+
+[MIT](LICENSE)

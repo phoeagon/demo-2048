@@ -86,15 +86,25 @@ def transform_board_torch(x: Any, sym_id: int) -> Any:
     return x.transpose(-2, -1).flip(-2, -1)
 
 
-def random_d4_augment_torch(x: Any, rng: Optional[random.Random] = None) -> Any:
-    """Augment a batched tensor `(B, ..., H, W)` with random D4 symmetries per chunk."""
+def random_d4_augment_torch(
+    x: Any,
+    rng: Optional[random.Random] = None,
+    num_chunks: int = 1,
+) -> Any:
+    """Augment a batched tensor `(B, ..., H, W)` with random D4 symmetries.
+
+    Defaults to `num_chunks=1` (single batched transpose/flip op) to minimize
+    kernel-launch overhead on MPS/GPU. Pass `num_chunks=8` for finer mixing.
+    """
     t = _require_torch()
     batch_size = x.shape[0]
     if batch_size == 0:
         return x
     chooser = rng.randrange if rng is not None else random.randrange
-    num_chunks = min(NUM_SYMMETRIES, batch_size)
-    chunks = t.tensor_split(x, num_chunks, dim=0)
+    eff_chunks = min(max(1, int(num_chunks)), NUM_SYMMETRIES, batch_size)
+    if eff_chunks <= 1:
+        return transform_board_torch(x, chooser(NUM_SYMMETRIES)).contiguous()
+    chunks = t.tensor_split(x, eff_chunks, dim=0)
     transformed = [transform_board_torch(chunk, chooser(NUM_SYMMETRIES)) for chunk in chunks]
     return t.cat(transformed, dim=0).contiguous()
 

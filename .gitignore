@@ -1,0 +1,17 @@
+# Virtual environments
+.venv/
+venv/
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# Training checkpoints (exported float16 web weights are committed under docs/ & chrome_extension/)
+checkpoints/
+
+# OS metadata
+.DS_Store

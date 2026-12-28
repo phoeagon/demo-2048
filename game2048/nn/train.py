@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import json
 import random
@@ -112,6 +113,7 @@ class Trainer:
         self.num_updates = 0
         self.best_eval_score = float("-inf")
         self._recent_scores: deque[int] = deque(maxlen=100)
+        self._recent_greedy_scores: deque[int] = deque(maxlen=100)
         self._recent_max_tiles: deque[int] = deque(maxlen=100)
         self._zero_after = [
             [[0] * model_config.size for _ in range(model_config.size)] for _ in range(4)
@@ -127,8 +129,38 @@ class Trainer:
         progress = min(1.0, max(0.0, env_step / float(cfg.eps_decay_steps)))
         return cfg.eps_start + (cfg.eps_end - cfg.eps_start) * progress
 
+    def epsilons_for_step(self, env_step: int) -> list[float]:
+        """Return per-env exploration epsilons (stratified when enabled)."""
+        eps_max = self.epsilon_for_step(env_step)
+        cfg = self.train_config
+        if not cfg.stratified_eps or cfg.num_envs < 4:
+            return [eps_max] * cfg.num_envs
+        num_greedy = max(1, cfg.num_envs // 4)
+        num_explore = cfg.num_envs - num_greedy
+        epsilons = [0.0] * num_greedy
+        if num_explore == 1:
+            epsilons.append(eps_max)
+        else:
+            low = min(cfg.eps_end, eps_max)
+            step = (eps_max - low) / float(num_explore - 1)
+            for idx in range(num_explore):
+                epsilons.append(low + step * idx)
+        return epsilons
+
+    def _autocast_ctx(self) -> Any:
+        t = _require_torch()
+        # Benchmark on Apple M4 MPS showed float32 is ~1.9x faster than bfloat16 autocast
+        # for 4x4 conv/GroupNorm networks, so automatic bfloat16 AMP targets CUDA only.
+        if self.train_config.use_amp and self.device.type == "cuda":
+            return t.amp.autocast(device_type="cuda", dtype=t.bfloat16)
+        return contextlib.nullcontext()
+
     def compute_td_loss(self, batch: TransitionBatch) -> Any:
-        """Compute NaN-safe Double-TD (or standard TD) SmoothL1 loss."""
+        """Compute NaN-safe Double-TD (or standard TD) SmoothL1 loss.
+
+        Evaluates only legal `next_afterstates` for action selection and only
+        the single chosen non-terminal afterstate on `target_net`.
+        """
         t = _require_torch()
         cfg = self.train_config
         b, _, s, _ = batch.next_afterstates.shape
@@ -139,21 +171,42 @@ class Trainer:
             cur_after = random_d4_augment_torch(cur_after, rng=self.py_rng)
             nxt_after = random_d4_augment_torch(nxt_after, rng=self.py_rng)
 
-        pred_v = self.online_net(cur_after)
+        with self._autocast_ctx():
+            pred_v = self.online_net(cur_after).to(dtype=t.float32)
+
         scaled_rewards = batch.next_rewards * cfg.reward_scale
         flat_next = nxt_after.reshape(b * 4, s, s)
+        flat_legal = batch.next_legal.reshape(-1)
 
-        with t.no_grad():
-            target_next_v = self.target_net(flat_next).reshape(b, 4)
+        with t.no_grad(), self._autocast_ctx():
             if cfg.double_td:
-                online_next_v = self.online_net(flat_next).reshape(b, 4)
+                online_next_v_flat = t.zeros((b * 4,), dtype=t.float32, device=self.device)
+                if bool(flat_legal.any()):
+                    online_next_v_flat[flat_legal] = self.online_net(
+                        flat_next[flat_legal]
+                    ).to(dtype=t.float32)
+                online_next_v = online_next_v_flat.reshape(b, 4)
                 online_q = scaled_rewards + cfg.gamma * online_next_v
                 masked_online_q = online_q.masked_fill(~batch.next_legal, -1e9)
-                best_actions = masked_online_q.argmax(dim=1, keepdim=True)
-                chosen_r = scaled_rewards.gather(1, best_actions).squeeze(1)
-                chosen_v = target_next_v.gather(1, best_actions).squeeze(1)
+                best_actions = masked_online_q.argmax(dim=1)
+
+                batch_idx = t.arange(b, device=self.device)
+                chosen_r = scaled_rewards[batch_idx, best_actions]
+                chosen_after = nxt_after[batch_idx, best_actions]
+                non_done = ~batch.dones
+                chosen_v = t.zeros((b,), dtype=t.float32, device=self.device)
+                if bool(non_done.any()):
+                    chosen_v[non_done] = self.target_net(
+                        chosen_after[non_done]
+                    ).to(dtype=t.float32)
                 bootstrap = chosen_r + cfg.gamma * chosen_v
             else:
+                target_next_v_flat = t.zeros((b * 4,), dtype=t.float32, device=self.device)
+                if bool(flat_legal.any()):
+                    target_next_v_flat[flat_legal] = self.target_net(
+                        flat_next[flat_legal]
+                    ).to(dtype=t.float32)
+                target_next_v = target_next_v_flat.reshape(b, 4)
                 target_q = scaled_rewards + cfg.gamma * target_next_v
                 masked_target_q = target_q.masked_fill(~batch.next_legal, -1e9)
                 bootstrap = masked_target_q.max(dim=1).values
@@ -230,6 +283,8 @@ class Trainer:
         """Run the full training loop until `train_config.total_env_steps`."""
         cfg = self.train_config
         start_time = time.perf_counter()
+        start_env_steps = self.env_steps
+        eval_time_total = 0.0
         last_log_step = self.env_steps
         last_eval_step = self.env_steps
         steps_since_train = 0
@@ -240,11 +295,12 @@ class Trainer:
         zero_legal = [False, False, False, False]
 
         while self.env_steps < cfg.total_env_steps:
-            eps = self.epsilon_for_step(self.env_steps)
+            eps_max = self.epsilon_for_step(self.env_steps)
+            eps_list = self.epsilons_for_step(self.env_steps)
             boards = [env.board for env in self.envs]
             actions, chosen_after_exps, _ = self.agent.select_actions_batch(
                 boards,
-                epsilon=eps,
+                epsilon=eps_list,
                 rng=self.py_rng,
                 precomputed=precomputed,
             )
@@ -266,6 +322,8 @@ class Trainer:
                     batch_next_legal.append(zero_legal)
                     batch_dones.append(True)
                     self._recent_scores.append(env.score)
+                    if eps_list[i] == 0.0:
+                        self._recent_greedy_scores.append(env.score)
                     self._recent_max_tiles.append(env.max_tile)
                     env.reset(seed=self.py_rng.randrange(0, 2**32))
                     self._env_ep_steps[i] = 0
@@ -296,10 +354,15 @@ class Trainer:
                     steps_since_train = 0
 
             if self.env_steps - last_log_step >= cfg.log_every_steps:
-                elapsed = max(1e-6, time.perf_counter() - start_time)
+                train_elapsed = max(1e-6, time.perf_counter() - start_time - eval_time_total)
                 mean_score = (
                     sum(self._recent_scores) / len(self._recent_scores)
                     if self._recent_scores
+                    else 0.0
+                )
+                greedy_score = (
+                    sum(self._recent_greedy_scores) / len(self._recent_greedy_scores)
+                    if self._recent_greedy_scores
                     else 0.0
                 )
                 mean_loss = (
@@ -307,28 +370,33 @@ class Trainer:
                 )
                 lr = float(self.optimizer.param_groups[0]["lr"])
                 best_tile = max(self._recent_max_tiles) if self._recent_max_tiles else 0
+                fps = (self.env_steps - start_env_steps) / train_elapsed
                 record = {
                     "type": "train",
                     "env_steps": self.env_steps,
                     "updates": self.num_updates,
                     "buffer": len(self.buffer),
-                    "eps": round(eps, 5),
+                    "eps": round(eps_max, 5),
+                    "stratified_eps": cfg.stratified_eps,
                     "lr": lr,
                     "loss": mean_loss,
                     "recent_mean_score": mean_score,
+                    "recent_greedy_score": greedy_score,
                     "recent_max_tile": best_tile,
-                    "steps_per_sec": self.env_steps / elapsed,
+                    "steps_per_sec": fps,
                 }
                 self._log_metrics(record)
+                g_part = f" g_score={greedy_score:.0f}" if cfg.stratified_eps else ""
                 print(
                     f"[step {self.env_steps:>8d}] upd={self.num_updates:<6d} "
-                    f"loss={mean_loss:.5f} eps={eps:.3f} lr={lr:.2e} "
-                    f"score={mean_score:.0f} max_tile={best_tile} "
-                    f"fps={record['steps_per_sec']:.0f}"
+                    f"loss={mean_loss:.5f} eps={eps_max:.3f} lr={lr:.2e} "
+                    f"score={mean_score:.0f}{g_part} max_tile={best_tile} "
+                    f"fps={fps:.0f}"
                 )
                 last_log_step = self.env_steps
 
             if self.env_steps - last_eval_step >= cfg.eval_every_steps:
+                t_eval = time.perf_counter()
                 eval_metrics = self.agent.evaluate_policy(
                     num_episodes=cfg.eval_episodes,
                     seed=cfg.seed + 10_000,
@@ -336,6 +404,7 @@ class Trainer:
                     symmetry_avg=cfg.eval_symmetry_avg,
                     size=self.model_config.size,
                 )
+                eval_time_total += time.perf_counter() - t_eval
                 eval_metrics["type"] = "eval"
                 eval_metrics["env_steps"] = self.env_steps
                 self._log_metrics(eval_metrics)
@@ -397,6 +466,28 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--eval-depth", type=int, default=1, help="Eval search depth (1 or 2).")
     parser.add_argument("--eval-episodes", type=int, default=None, help="Evaluation episodes.")
     parser.add_argument(
+        "--train-every",
+        type=int,
+        default=None,
+        help="Environment steps between gradient update bursts.",
+    )
+    parser.add_argument(
+        "--updates-per-step",
+        type=int,
+        default=None,
+        help="Gradient updates executed per update burst.",
+    )
+    parser.add_argument(
+        "--no-stratified-eps",
+        action="store_true",
+        help="Disable per-env stratified exploration epsilons.",
+    )
+    parser.add_argument(
+        "--no-amp",
+        action="store_true",
+        help="Disable bfloat16 autocast on CUDA.",
+    )
+    parser.add_argument(
         "--eval-symmetry-avg",
         action="store_true",
         help="Average value estimates across all 8 D4 symmetries during evaluation.",
@@ -433,6 +524,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         train_cfg.seed = args.seed
     if args.eval_episodes is not None:
         train_cfg.eval_episodes = args.eval_episodes
+    if args.train_every is not None:
+        train_cfg.train_every_env_steps = args.train_every
+    if args.updates_per_step is not None:
+        train_cfg.updates_per_step = args.updates_per_step
+    if args.no_stratified_eps:
+        train_cfg.stratified_eps = False
+    if args.no_amp:
+        train_cfg.use_amp = False
     if args.eval_symmetry_avg:
         train_cfg.eval_symmetry_avg = True
 
@@ -443,13 +542,28 @@ def main(argv: Optional[list[str]] = None) -> int:
         device = select_device(train_cfg.device)
         ckpt = t.load(Path(args.resume), map_location=device)
         loaded_model_cfg = ModelConfig.from_dict(ckpt["model_config"])
+        saved_train_cfg = ckpt.get("train_config", {})
+        eval_gamma = (
+            args.gamma
+            if args.gamma is not None
+            else float(saved_train_cfg.get("gamma", train_cfg.gamma))
+        )
+        eval_reward_scale = float(
+            saved_train_cfg.get("reward_scale", train_cfg.reward_scale)
+        )
         model = Board2048Net(loaded_model_cfg).to(device)
         model.load_state_dict(ckpt["online_state_dict"])
         agent = AfterstateAgent(
             model=model,
             device=device,
-            gamma=train_cfg.gamma,
-            reward_scale=train_cfg.reward_scale,
+            gamma=eval_gamma,
+            reward_scale=eval_reward_scale,
+        )
+        print(
+            f"Evaluating {args.resume} on {device} | "
+            f"episodes={train_cfg.eval_episodes} depth={args.eval_depth} "
+            f"symmetry_avg={train_cfg.eval_symmetry_avg} gamma={eval_gamma}",
+            flush=True,
         )
         metrics = agent.evaluate_policy(
             num_episodes=train_cfg.eval_episodes,
@@ -457,6 +571,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             depth=args.eval_depth,
             symmetry_avg=train_cfg.eval_symmetry_avg,
             size=loaded_model_cfg.size,
+            progress=True,
         )
         print(json.dumps(metrics, indent=2))
         return 0
