@@ -677,6 +677,45 @@
         return buildResult(chosen);
       }
 
+      if (mode === "balanced_devil") {
+        let worst2 = { row: empty[0][0], col: empty[0][1], value: 2, score: Infinity };
+        let worst4 = { row: empty[0][0], col: empty[0][1], value: 4, score: Infinity };
+
+        for (let i = 0; i < empty.length; i++) {
+          const r = empty[i][0];
+          const c = empty[i][1];
+          const q2 = evalCandidate(r, c, 2);
+          if (q2 < worst2.score) {
+            worst2 = { row: r, col: c, value: 2, score: q2 };
+          }
+          const q4 = evalCandidate(r, c, 4);
+          if (q4 < worst4.score) {
+            worst4 = { row: r, col: c, value: 4, score: q4 };
+          }
+        }
+
+        const totalSpawns = Number(balanceState.totalSpawns) || 0;
+        const countFours = Number(balanceState.countFours) || 0;
+        const fourBalance = 0.1 * totalSpawns - countFours; // >0 means we owe 4s
+        const inDanger = empty.length <= 3;
+        const hurtDiff = worst2.score - worst4.score; // >0 means 4 hurts more than 2
+
+        let chosen = worst2;
+        if (!Number.isFinite(worst2.score)) {
+          chosen = worst2; // kill shot without spending a 4
+        } else if (!Number.isFinite(worst4.score)) {
+          chosen = worst4; // kill shot with 4
+        } else if (fourBalance >= 0.9 && hurtDiff > -0.2) {
+          chosen = worst4; // pay back owed 4 at its worst cell
+        } else if (fourBalance <= -1.5) {
+          chosen = (inDanger && hurtDiff > 0.12) || hurtDiff > 0.35 ? worst4 : worst2;
+        } else {
+          const thresh = (inDanger ? 0.04 : 0.09) - 0.1 * fourBalance;
+          chosen = hurtDiff > thresh ? worst4 : worst2;
+        }
+        return buildResult(chosen);
+      }
+
       if (mode === "balanced_scaled") {
         let maxTile = 0;
         for (let r = 0; r < 4; r++) {

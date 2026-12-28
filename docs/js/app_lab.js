@@ -234,6 +234,28 @@
         allowedValues: dist.values,
       };
     }
+    if (state.hijackMode === "balanced_devil") {
+      const bal = 0.1 * state.balanceState.totalSpawns - state.balanceState.countFours;
+      const val = bal >= 0.9 ? 4 : 2;
+      let worstCell = empty[0];
+      let worstScore = 1e9;
+      for (let i = 0; i < empty.length; i++) {
+        const r = empty[i][0];
+        const c = empty[i][1];
+        const adjMatch =
+          (r > 0 && board[r - 1][c] === val) ||
+          (r < 3 && board[r + 1][c] === val) ||
+          (c > 0 && board[r][c - 1] === val) ||
+          (c < 3 && board[r][c + 1] === val);
+        const isCorner = (r === 0 || r === 3) && (c === 0 || c === 3);
+        const s = (adjMatch ? 10 : 0) + (isCorner ? 3 : 0);
+        if (s < worstScore) {
+          worstScore = s;
+          worstCell = [r, c];
+        }
+      }
+      return { row: worstCell[0], col: worstCell[1], value: val, source: "fallback" };
+    }
     const bal = 0.1 * state.balanceState.totalSpawns - state.balanceState.countFours;
     const val =
       state.hijackMode === "balanced_2_4"

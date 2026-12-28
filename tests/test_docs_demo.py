@@ -64,6 +64,7 @@ class TestDocsDemo(unittest.TestCase):
             "btn-ff",
             "btn-hint",
             "balanced_scaled",
+            "balanced_devil",
         ):
             self.assertNotIn(forbidden_id, index_html, f"Clean index.html should not contain {forbidden_id}")
 
@@ -74,6 +75,7 @@ class TestDocsDemo(unittest.TestCase):
             "sel-mode",
             "sel-hijack",
             "balanced_scaled",
+            "balanced_devil",
             "btn-step",
             "btn-play",
             "btn-ff",

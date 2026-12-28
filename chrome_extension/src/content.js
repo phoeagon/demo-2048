@@ -11,7 +11,7 @@
 
   const state = {
     mode: "1ply",
-    hijackMode: "off", // "off" | "balanced_2_4" | "balanced_scaled" | "best_2_4" | "best_any"
+    hijackMode: "off", // "off" | "balanced_2_4" | "balanced_scaled" | "balanced_devil" | "best_2_4" | "best_any"
     hookReady: false,
     balanceState: { totalSpawns: 0, countFours: 0, counts: {}, credits: {} },
     lastSpawn: null,
@@ -642,6 +642,7 @@
             <option value="off">Off (Fair RNG)</option>
             <option value="balanced_2_4">1: Balanced 2/4 (~90/10)</option>
             <option value="balanced_scaled">Balanced Scaled (≤ max/512)</option>
+            <option value="balanced_devil">Balanced Devil (~90/10 😈)</option>
             <option value="best_2_4">2: Best 2 or 4</option>
             <option value="best_any">3: Best Any Tile</option>
           </select>

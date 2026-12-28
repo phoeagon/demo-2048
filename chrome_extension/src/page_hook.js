@@ -6,7 +6,7 @@
   window.__GAME2048_PAGE_HOOK_INSTALLED__ = true;
 
   let hooked = false;
-  let hijackMode = "off"; // "off" | "balanced_2_4" | "balanced_scaled" | "best_2_4" | "best_any"
+  let hijackMode = "off"; // "off" | "balanced_2_4" | "balanced_scaled" | "balanced_devil" | "best_2_4" | "best_any"
   let pendingOneShot = null; // { boardKey, row, col, value, source, probs, allowedValues }
   const precomputedPlans = new Map(); // boardKey -> { row, col, value, source, probs, allowedValues }
   const balanceState = { totalSpawns: 0, countFours: 0, counts: {}, credits: {} };
@@ -127,6 +127,33 @@
         probs: dist.probs,
         allowedValues: dist.values,
       };
+    }
+
+    if (mode === "balanced_devil") {
+      const balance = 0.1 * balanceState.totalSpawns - balanceState.countFours;
+      const val = balance >= 0.9 ? 4 : 2;
+      let worstCell = empty[0];
+      let worstScore = 1e9;
+      for (let i = 0; i < empty.length; i++) {
+        const r = empty[i][0];
+        const c = empty[i][1];
+        const isCorner = (r === 0 || r === 3) && (c === 0 || c === 3);
+        let neighborMax = 0;
+        if (r > 0 && board[r - 1][c] > neighborMax) neighborMax = board[r - 1][c];
+        if (r < 3 && board[r + 1][c] > neighborMax) neighborMax = board[r + 1][c];
+        if (c > 0 && board[r][c - 1] > neighborMax) neighborMax = board[r][c - 1];
+        if (c < 3 && board[r][c + 1] > neighborMax) neighborMax = board[r][c + 1];
+        // Smaller score = worse for player (avoid merges, trap near high tiles / away from corners)
+        const s =
+          (hasAdjacentMatch(board, r, c, val) ? 10 : 0) +
+          (isCorner ? 3 : 0) -
+          (neighborMax > 0 ? Math.log2(neighborMax) * 0.5 : 0);
+        if (s < worstScore) {
+          worstScore = s;
+          worstCell = [r, c];
+        }
+      }
+      return { row: worstCell[0], col: worstCell[1], value: val, source: "fallback" };
     }
 
     let wantFour = false;

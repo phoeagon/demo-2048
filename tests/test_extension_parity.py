@@ -580,6 +580,106 @@ class TestExtensionParity(unittest.TestCase):
                 flush=True,
             )
 
+    @unittest.skipUnless(
+        JSC_BIN.exists() and MODEL_META.exists() and WEIGHTS_BIN.exists(),
+        "Requires jsc and exported model",
+    )
+    def test_balanced_devil_mode_in_jsc(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            driver = Path(tmpdir) / "devil_driver.js"
+            driver.write_text(
+                f"""
+                load({json.dumps(str(GAME_LOGIC_JS))});
+                load({json.dumps(str(INFERENCE_JS))});
+                const meta = JSON.parse(readFile({json.dumps(str(MODEL_META))}));
+                const raw = readFile({json.dumps(str(WEIGHTS_BIN))}, "binary");
+                const buf = raw instanceof ArrayBuffer
+                  ? raw
+                  : raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+                const weights = Board2048Inference.decodeFloat16Buffer(buf);
+                const net = new Board2048Inference.Board2048NetJS(meta, weights);
+
+                // 1) Kill shot with 4: only (3,3) empty; 2 merges with (3,2)=2 (survives), 4 is lethal
+                const kill4Board = [
+                  [4, 8, 16, 32],
+                  [64, 128, 256, 512],
+                  [1024, 2048, 4, 8],
+                  [16, 32, 2, 0],
+                ];
+                const k4 = net.chooseSpawn(kill4Board, {{
+                  mode: "balanced_devil",
+                  balanceState: {{ totalSpawns: 10, countFours: 5 }},
+                }});
+                if (k4.value !== 4 || k4.row !== 3 || k4.col !== 3) {{
+                  throw new Error("balanced_devil missed lethal 4 kill shot: " + JSON.stringify(k4));
+                }}
+
+                // 2) Kill shot with 2: only (3,3) empty; 4 merges with (3,2)=4 (survives), 2 is lethal
+                const kill2Board = [
+                  [2, 4, 8, 16],
+                  [32, 64, 128, 256],
+                  [512, 1024, 2, 32],
+                  [8, 16, 4, 0],
+                ];
+                const k2 = net.chooseSpawn(kill2Board, {{
+                  mode: "balanced_devil",
+                  balanceState: {{ totalSpawns: 10, countFours: 0 }},
+                }});
+                if (k2.value !== 2 || k2.row !== 3 || k2.col !== 3) {{
+                  throw new Error("balanced_devil missed lethal 2 kill shot: " + JSON.stringify(k2));
+                }}
+
+                // 3) Adversarial check: devil score < best_2_4 score on mid-game board
+                const midBoard = [
+                  [1024, 512, 256, 64],
+                  [128, 64, 32, 16],
+                  [8, 4, 2, 0],
+                  [0, 0, 0, 0],
+                ];
+                const bestPlan = net.chooseSpawn(midBoard, {{ mode: "best_2_4" }});
+                const devilPlan = net.chooseSpawn(midBoard, {{ mode: "balanced_devil" }});
+                if (!(devilPlan.score < bestPlan.score)) {{
+                  throw new Error("devil not worse than best: devil=" + devilPlan.score + " best=" + bestPlan.score);
+                }}
+
+                // 4) 40-move balance check
+                let b = [
+                  [2, 0, 0, 0],
+                  [0, 4, 0, 0],
+                  [0, 0, 0, 0],
+                  [0, 0, 0, 0],
+                ];
+                const bal = {{ totalSpawns: 0, countFours: 0 }};
+                for (let step = 0; step < 40; step++) {{
+                  const mv = net.chooseMove(b, {{ mode: "1ply" }});
+                  if (mv.action < 0) break;
+                  const after = Game2048Logic.slideBoard(b, mv.action);
+                  const sp = net.chooseSpawn(after.board, {{ mode: "balanced_devil", balanceState: bal }});
+                  if (sp.value !== 2 && sp.value !== 4) {{
+                    throw new Error("balanced_devil returned non-2/4: " + sp.value);
+                  }}
+                  b = Game2048Logic.cloneBoard(after.board);
+                  b[sp.row][sp.col] = sp.value;
+                  bal.totalSpawns++;
+                  if (sp.value === 4) bal.countFours++;
+                }}
+                const r4 = bal.countFours / bal.totalSpawns;
+                if (r4 > 0.22) {{
+                  throw new Error("balanced_devil 4 ratio too high: " + r4 + " (" + bal.countFours + "/" + bal.totalSpawns + ")");
+                }}
+                print(JSON.stringify({{ bestScore: bestPlan.score, devilScore: devilPlan.score, bal: bal, r4: r4 }}));
+                """,
+                encoding="utf-8",
+            )
+            proc = subprocess.run([str(JSC_BIN), str(driver)], capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+            out = json.loads(proc.stdout.strip())
+            print(
+                f"\n  [Balanced devil] devilQ={out['devilScore']:.2f} < bestQ={out['bestScore']:.2f}, "
+                f"4s={out['bal']['countFours']}/{out['bal']['totalSpawns']} ({out['r4']*100:.1f}%)",
+                flush=True,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
