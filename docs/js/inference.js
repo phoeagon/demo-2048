@@ -476,6 +476,16 @@
     return { count: count, keys: keys, expsFlat: expsFlat };
   }
 
+  function countEmpty(board) {
+    let n = 0;
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        if (board[r][c] === 0) n++;
+      }
+    }
+    return n;
+  }
+
   function selectSpawnFromCache(afterBoard, evalAfterFn, options) {
     const opts = options || {};
     const mode = opts.mode || "balanced_2_4";
@@ -492,6 +502,9 @@
     const empty = emptyCells(afterBoard);
     if (empty.length === 0) return null;
 
+    const emptyBefore = empty.length;
+    const isBeneficial = mode !== "balanced_devil";
+
     const evalCandidate = (r, c, value) => {
       const bSpawn = Logic.cloneBoard(afterBoard);
       bSpawn[r][c] = value;
@@ -499,7 +512,12 @@
       for (let a = 0; a < 4; a++) {
         const res = Logic.slideBoard(bSpawn, a);
         if (!res.moved) continue;
-        const q = res.gained * rewardScale + gamma * evalAfterFn(res.board);
+        let q = res.gained * rewardScale + gamma * evalAfterFn(res.board);
+        if (isBeneficial) {
+          const freed = countEmpty(res.board) - (emptyBefore - 1);
+          if (freed > 0) q += 0.006 * freed;
+          if (res.gained === 0) q -= 0.008;
+        }
         if (q > bestQ) bestQ = q;
       }
       return bestQ;
@@ -547,12 +565,12 @@
         chosen = best4;
       } else if (!Number.isFinite(best4.score) && Number.isFinite(best2.score)) {
         chosen = best2;
-      } else if (fourBalance >= 0.9 && !inDanger && diff > -0.2) {
+      } else if (fourBalance >= 1.5 && !inDanger && diff > -0.012) {
         chosen = best4;
-      } else if (fourBalance <= -1.5) {
-        chosen = (inDanger && diff > 0.12) || diff > 0.35 ? best4 : best2;
+      } else if (fourBalance <= -2.0) {
+        chosen = best2;
       } else {
-        const thresh = (inDanger ? 0.04 : 0.09) - 0.1 * fourBalance;
+        const thresh = (inDanger ? 0.016 : 0.024) - 0.022 * fourBalance;
         chosen = diff > thresh ? best4 : best2;
       }
       return buildResult(chosen);
@@ -636,7 +654,7 @@
             if (!Number.isFinite(cand.score)) continue;
             const credit = Number(credits[val]) || 0;
             const diff = cand.score - best2.score;
-            if (credit >= 0.9 && diff > -0.2 && credit > bestPaybackCredit) {
+            if (credit >= 1.5 && diff > -0.012 && credit > bestPaybackCredit) {
               bestPayback = cand;
               bestPaybackCredit = credit;
             }
@@ -651,14 +669,10 @@
             const cand = bestByVal[val];
             if (!Number.isFinite(cand.score)) continue;
             const credit = Number(credits[val]) || 0;
+            if (credit <= -2.0) continue;
             const diff = cand.score - best2.score;
             const tierIdx = Math.max(0, Math.round(Math.log2(val)) - 2);
-            let thresh;
-            if (credit <= -1.5) {
-              thresh = (inDanger ? 0.12 : 0.35) + 0.06 * tierIdx;
-            } else {
-              thresh = (inDanger ? 0.04 : 0.09) + 0.04 * tierIdx - 0.1 * credit;
-            }
+            const thresh = (inDanger ? 0.016 : 0.024) + 0.008 * tierIdx - 0.022 * credit;
             const surplus = diff - thresh;
             if (surplus > bestSurplus) {
               bestSurplus = surplus;

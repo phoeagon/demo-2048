@@ -328,7 +328,32 @@ class TestExtensionParity(unittest.TestCase):
                   throw new Error("Mode 1 fourRatio out of range: " + fourRatio + " (" + bal.countFours + "/" + bal.totalSpawns + ")");
                 }}
 
-                print(JSON.stringify({{ savePlan1: savePlan1, plan2: plan2, plan3: plan3, bal: bal, fourRatio: fourRatio }}));
+                // 5) Regression test on screenshot board: avoid zero-merge stall 2@(0,3)
+                const shotBoard = [
+                  [0, 0, 0, 0],
+                  [8, 8, 2, 0],
+                  [16, 128, 4, 4],
+                  [512, 256, 64, 2],
+                ];
+                const shot4 = net.chooseSpawn(shotBoard, {{
+                  mode: "balanced_2_4",
+                  balanceState: {{ totalSpawns: 455, countFours: 45 }},
+                }});
+                if (shot4.value !== 4 || shot4.row !== 1 || shot4.col !== 3) {{
+                  throw new Error("Expected beneficial 4@(1,3) on screenshot board, got: " + JSON.stringify(shot4));
+                }}
+                const shot2 = net.chooseSpawn(shotBoard, {{
+                  mode: "balanced_2_4",
+                  balanceState: {{ totalSpawns: 455, countFours: 48 }},
+                }});
+                if (shot2.value !== 2 || (shot2.row === 0 && shot2.col === 3)) {{
+                  throw new Error("Expected non-stall 2 on screenshot board, got: " + JSON.stringify(shot2));
+                }}
+                if (!((shot2.row === 0 && shot2.col === 2) || (shot2.row === 1 && shot2.col === 3))) {{
+                  throw new Error("Expected merge-enabling 2@(0,2) or (1,3) on screenshot board, got: " + JSON.stringify(shot2));
+                }}
+
+                print(JSON.stringify({{ savePlan1: savePlan1, plan2: plan2, plan3: plan3, bal: bal, fourRatio: fourRatio, shot4: shot4, shot2: shot2 }}));
                 """,
                 encoding="utf-8",
             )
