@@ -26,6 +26,7 @@ class TestDocsDemo(unittest.TestCase):
             DOCS_DIR / "js" / "game_logic.js",
             DOCS_DIR / "js" / "inference.js",
             DOCS_DIR / "js" / "worker.js",
+            DOCS_DIR / "js" / "worker_pool.js",
             DOCS_DIR / "js" / "game_ui.js",
             DOCS_DIR / "js" / "app_default.js",
             DOCS_DIR / "js" / "app_lab.js",
@@ -193,14 +194,23 @@ class TestDocsDemo(unittest.TestCase):
     def test_single_flight_precompute_and_select_blur(self) -> None:
         app_lab = (DOCS_DIR / "js" / "app_lab.js").read_text(encoding="utf-8")
         app_default = (DOCS_DIR / "js" / "app_default.js").read_text(encoding="utf-8")
+        worker_js = (DOCS_DIR / "js" / "worker.js").read_text(encoding="utf-8")
+        pool_js = (DOCS_DIR / "js" / "worker_pool.js").read_text(encoding="utf-8")
         content_js = (EXT_DIR / "src" / "content.js").read_text(encoding="utf-8")
         bg_js = (EXT_DIR / "src" / "background.js").read_text(encoding="utf-8")
 
         for name, src in (("app_lab.js", app_lab), ("app_default.js", app_default)):
             self.assertNotIn("PRECOMPUTE_SPAWNS", src, f"{name} should not queue unbounded PRECOMPUTE_SPAWNS")
-            self.assertIn('type: "CHOOSE_SPAWN"', src, f"{name} should use single-direction CHOOSE_SPAWN")
+            self.assertIn("Board2048WorkerPool", src, f"{name} should use multi-worker pool")
+            self.assertIn(".chooseSpawn(", src, f"{name} should use pooled chooseSpawn")
             self.assertIn("precomputeInFlight", src, f"{name} should gate precompute single-in-flight")
             self.assertIn("urgentSpawnPending", src, f"{name} should prioritize urgent async spawn")
+
+        self.assertIn('msg.type === "INIT_DATA"', worker_js)
+        self.assertIn('msg.type === "EVAL_BATCH"', worker_js)
+        self.assertIn("collectSpawnAfterstates", pool_js)
+        self.assertIn("selectSpawnFromCache", pool_js)
+        self.assertIn("valueCache", pool_js)
 
         self.assertIn("elMode.blur()", app_lab)
         self.assertIn("elHijack.blur()", app_lab)
@@ -213,6 +223,81 @@ class TestDocsDemo(unittest.TestCase):
         self.assertIn("elMode.blur()", content_js)
         self.assertIn("elHijack.blur()", content_js)
         self.assertIn('msg.type === "CHOOSE_SPAWN_FOR_ACTION"', bg_js)
+
+    @unittest.skipUnless(JSC_BIN.exists(), "macOS JavaScriptCore CLI (jsc) not available")
+    def test_collect_and_select_spawn_matches_choose_spawn(self) -> None:
+        meta_path = DOCS_DIR / "model" / "model_meta.json"
+        weights_path = DOCS_DIR / "model" / "weights.fp16.bin"
+        if not meta_path.exists() or not weights_path.exists():
+            self.skipTest("Exported model files missing")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            driver = Path(tmpdir) / "batch_spawn_parity.js"
+            driver.write_text(
+                f"""
+                load({json.dumps(str(DOCS_DIR / 'js' / 'game_logic.js'))});
+                load({json.dumps(str(DOCS_DIR / 'js' / 'inference.js'))});
+                const meta = JSON.parse(readFile({json.dumps(str(meta_path))}));
+                const raw = read({json.dumps(str(weights_path))}, "binary");
+                const u8 = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+                const weights = Board2048Inference.decodeFloat16Buffer(
+                  u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength)
+                );
+                const net = new Board2048Inference.Board2048NetJS(meta, weights);
+
+                const boards = [
+                  [[0, 0, 0, 0], [0, 2, 0, 0], [0, 0, 0, 0], [0, 0, 2, 0]],
+                  [[0, 4, 0, 0], [0, 2, 0, 2], [2, 32, 4, 32], [128, 512, 256, 64]],
+                  [[2, 4, 8, 0], [4, 16, 32, 0], [8, 64, 128, 4], [16, 256, 512, 1024]],
+                  [[2, 4, 8, 16], [4, 16, 32, 64], [8, 64, 128, 256], [16, 512, 4096, 0]],
+                ];
+                const modes = ["balanced_2_4", "balanced_devil", "balanced_scaled", "best_2_4", "best_any"];
+                const bal = {{ totalSpawns: 39, countFours: 3, counts: {{ 2: 36, 4: 3 }}, credits: {{ 4: 0.92, 8: 0.15 }} }};
+
+                let checked = 0;
+                for (let bi = 0; bi < boards.length; bi++) {{
+                  const b = boards[bi];
+                  for (let mi = 0; mi < modes.length; mi++) {{
+                    const mode = modes[mi];
+                    const opts = {{ mode: mode, gamma: meta.gamma, rewardScale: meta.reward_scale, balanceState: bal }};
+                    const ref = net.chooseSpawn(b, opts);
+
+                    const collected = Board2048Inference.collectSpawnAfterstates(b, mode);
+                    const valueMap = new Map();
+                    for (let i = 0; i < collected.count; i++) {{
+                      const v = net.forwardExps(collected.expsFlat.subarray(i * 16, i * 16 + 16));
+                      valueMap.set(collected.keys[i], v);
+                    }}
+                    const got = Board2048Inference.selectSpawnFromCache(
+                      b,
+                      (board) => {{
+                        const key = Game2048Logic.boardKey(board);
+                        if (!valueMap.has(key)) throw new Error("Missing key for mode=" + mode + " board=" + bi);
+                        return valueMap.get(key);
+                      }},
+                      Object.assign({{ uniqueEvals: collected.count }}, opts)
+                    );
+
+                    if (
+                      got.row !== ref.row ||
+                      got.col !== ref.col ||
+                      got.value !== ref.value ||
+                      got.score !== ref.score
+                    ) {{
+                      throw new Error(
+                        "Mismatch mode=" + mode + " board=" + bi +
+                        " ref=" + JSON.stringify(ref) + " got=" + JSON.stringify(got)
+                      );
+                    }}
+                    checked++;
+                  }}
+                }}
+                print("BATCH_SPAWN_PARITY_OK " + checked);
+                """,
+                encoding="utf-8",
+            )
+            proc = subprocess.run([str(JSC_BIN), str(driver)], capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+            self.assertIn("BATCH_SPAWN_PARITY_OK 20", proc.stdout, f"stdout={proc.stdout}\nstderr={proc.stderr}")
 
     @unittest.skipUnless(JSC_BIN.exists(), "macOS JavaScriptCore CLI (jsc) not available")
     def test_game_ui_async_spawn_queue_and_restart_cancel(self) -> None:

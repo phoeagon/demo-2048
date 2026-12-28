@@ -31,6 +31,41 @@ self.onmessage = async (event) => {
   const msg = event.data || {};
   const id = msg.id;
   try {
+    if (msg.type === "INIT_DATA") {
+      const meta = msg.meta;
+      const weightsBuf = msg.weightsBuf;
+      const weightsF32 = globalThis.Board2048Inference.decodeFloat16Buffer(weightsBuf);
+      const net = new globalThis.Board2048Inference.Board2048NetJS(meta, weightsF32);
+      modelPromise = Promise.resolve({ meta: meta, net: net });
+      self.postMessage({
+        id: id,
+        ok: true,
+        info: {
+          env_steps: meta.env_steps,
+          best_eval_score: meta.best_eval_score,
+          gamma: meta.gamma,
+          reward_scale: meta.reward_scale,
+          total_params: meta.total_params,
+          model_config: meta.model_config,
+          extra: meta.extra || {},
+        },
+      });
+      return;
+    }
+
+    if (msg.type === "EVAL_BATCH") {
+      const { net } = await getModel();
+      const count = msg.count | 0;
+      const expsFlat =
+        msg.expsFlat instanceof Uint8Array ? msg.expsFlat : new Uint8Array(msg.expsFlat);
+      const values = new Float32Array(count);
+      for (let i = 0; i < count; i++) {
+        values[i] = net.forwardExps(expsFlat.subarray(i * 16, i * 16 + 16));
+      }
+      self.postMessage({ id: id, ok: true, values: values }, [values.buffer]);
+      return;
+    }
+
     if (msg.type === "INIT") {
       const { meta } = await getModel();
       self.postMessage({

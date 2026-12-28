@@ -33,26 +33,7 @@
   let precomputeTasks = [];
   let precomputeSnapshot = null;
   let urgentSpawnPending = false;
-  let msgSeq = 0;
-  const pending = new Map();
-  const worker = new Worker("./js/worker.js");
-  worker.onmessage = (event) => {
-    const msg = event.data || {};
-    const cb = pending.get(msg.id);
-    if (cb) {
-      pending.delete(msg.id);
-      if (msg.ok) cb.resolve(msg);
-      else cb.reject(new Error(msg.error || "Worker error"));
-    }
-  };
-
-  function callWorker(payload) {
-    return new Promise((resolve, reject) => {
-      const id = ++msgSeq;
-      pending.set(id, { resolve: resolve, reject: reject });
-      worker.postMessage(Object.assign({ id: id }, payload));
-    });
-  }
+  const pool = new window.Board2048WorkerPool();
 
   function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -304,16 +285,15 @@
     const gen = precomputeGen;
     const snap = precomputeSnapshot;
     precomputeInFlight = true;
-    callWorker({
-      type: "CHOOSE_SPAWN",
-      afterBoard: task.afterBoard,
-      hijackMode: snap.hijackMode,
-      balanceState: snap.balanceState,
-    })
-      .then((resp) => {
+    pool
+      .chooseSpawn(task.afterBoard, {
+        mode: snap.hijackMode,
+        balanceState: snap.balanceState,
+      })
+      .then((spawnPlan) => {
         if (gen !== precomputeGen || state.hijackMode === "off") return;
-        if (resp && resp.spawnPlan) {
-          precomputedPlans.set(task.key, resp.spawnPlan);
+        if (spawnPlan) {
+          precomputedPlans.set(task.key, spawnPlan);
         }
       })
       .catch((err) => {
@@ -382,13 +362,12 @@
         const modeSnap = state.hijackMode;
         const balSnap = snapshotBalanceState();
         const boardCopy = Logic.cloneBoard(afterBoard);
-        return callWorker({
-          type: "CHOOSE_SPAWN",
-          afterBoard: boardCopy,
-          hijackMode: modeSnap,
-          balanceState: balSnap,
-        })
-          .then((resp) => (resp && resp.spawnPlan ? resp.spawnPlan : fallbackSpawn(boardCopy)))
+        return pool
+          .chooseSpawn(boardCopy, {
+            mode: modeSnap,
+            balanceState: balSnap,
+          })
+          .then((spawnPlan) => spawnPlan || fallbackSpawn(boardCopy))
           .catch(() => fallbackSpawn(boardCopy))
           .finally(() => {
             urgentSpawnPending = false;
@@ -480,15 +459,8 @@
     }
 
     const beforeKey = Logic.boardKey(game.board);
-    const resp = await callWorker({
-      type: "PREDICT",
-      board: game.board,
-      mode: state.mode,
-      hijackMode: state.hijackMode,
-      balanceState: snapshotBalanceState(),
-    });
+    const res = await pool.predict(game.board, state.mode);
     if (expectedRunId !== state.runId) return false;
-    const res = resp.result;
     state.lastResult = res;
     if (res.action < 0) {
       stopRunner("Game over");
@@ -498,8 +470,22 @@
       return true;
     }
 
+    let spawnPlan = null;
+    if (state.hijackMode !== "off") {
+      const after = Logic.slideBoard(game.board, res.action);
+      if (after.moved) {
+        spawnPlan = await pool.chooseSpawn(after.board, {
+          mode: state.hijackMode,
+          balanceState: snapshotBalanceState(),
+        });
+      }
+    }
+    if (expectedRunId !== state.runId || Logic.boardKey(game.board) !== beforeKey) {
+      return true;
+    }
+
     const moved = game.move(res.action, {
-      explicitSpawn: state.hijackMode !== "off" ? resp.spawnPlan : null,
+      explicitSpawn: spawnPlan,
       fromUser: false,
     });
     if (moved.moved) {
@@ -535,10 +521,9 @@
     const id = state.runId;
     await game.whenIdle();
     if (id !== state.runId) return;
-    const resp = await callWorker({ type: "PREDICT", board: game.board, mode: state.mode });
+    const r = await pool.predict(game.board, state.mode);
     if (id !== state.runId) return;
-    state.lastResult = resp.result;
-    const r = resp.result;
+    state.lastResult = r;
     state.statusText =
       r.action >= 0
         ? "Hint: " + ARROWS[r.action] + " " + NAMES[r.action] + " (" + r.elapsedMs.toFixed(1) + " ms)"
@@ -645,11 +630,12 @@
   });
 
   renderPanel();
-  callWorker({ type: "INIT" })
-    .then((resp) => {
+  pool
+    .init()
+    .then((info) => {
       state.workerReady = true;
-      state.modelInfo = resp.info;
-      state.statusText = "Ready (1-ply avg " + Math.round(resp.info.best_eval_score).toLocaleString() + ")";
+      state.modelInfo = info;
+      state.statusText = "Ready (1-ply avg " + Math.round(info.best_eval_score).toLocaleString() + ")";
       renderPanel();
       if (state.hijackMode !== "off") precomputeForManual();
     })

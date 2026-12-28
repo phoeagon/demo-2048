@@ -10,37 +10,17 @@
   const balanceState = { totalSpawns: 0, countFours: 0 };
   const precomputedPlans = new Map();
   let workerReady = false;
-  let msgSeq = 0;
   let precomputeGen = 0;
   let precomputeInFlight = false;
   let precomputeTasks = [];
   let precomputeSnapshot = null;
   let urgentSpawnPending = false;
-  const pending = new Map();
 
-  let worker = null;
+  let pool = null;
   try {
-    worker = new Worker("./js/worker.js");
-    worker.onmessage = (event) => {
-      const msg = event.data || {};
-      const cb = pending.get(msg.id);
-      if (cb) {
-        pending.delete(msg.id);
-        if (msg.ok) cb.resolve(msg);
-        else cb.reject(new Error(msg.error || "Worker error"));
-      }
-    };
+    pool = new window.Board2048WorkerPool();
   } catch (_err) {
-    worker = null;
-  }
-
-  function callWorker(payload) {
-    if (!worker) return Promise.reject(new Error("Worker unavailable"));
-    return new Promise((resolve, reject) => {
-      const id = ++msgSeq;
-      pending.set(id, { resolve: resolve, reject: reject });
-      worker.postMessage(Object.assign({ id: id }, payload));
-    });
+    pool = null;
   }
 
   function fallbackBalancedSpawn(board) {
@@ -83,7 +63,7 @@
       precomputeInFlight ||
       urgentSpawnPending ||
       !workerReady ||
-      !worker ||
+      !pool ||
       precomputeTasks.length === 0 ||
       !precomputeSnapshot
     ) {
@@ -93,16 +73,15 @@
     const gen = precomputeGen;
     const snap = precomputeSnapshot;
     precomputeInFlight = true;
-    callWorker({
-      type: "CHOOSE_SPAWN",
-      afterBoard: task.afterBoard,
-      hijackMode: HIJACK_MODE,
-      balanceState: snap,
-    })
-      .then((resp) => {
+    pool
+      .chooseSpawn(task.afterBoard, {
+        mode: HIJACK_MODE,
+        balanceState: snap,
+      })
+      .then((spawnPlan) => {
         if (gen !== precomputeGen) return;
-        if (resp && resp.spawnPlan) {
-          precomputedPlans.set(task.key, resp.spawnPlan);
+        if (spawnPlan) {
+          precomputedPlans.set(task.key, spawnPlan);
         }
       })
       .catch((err) => {
@@ -119,7 +98,7 @@
   }
 
   function precomputeNextSpawns(board, preferredAction) {
-    if (!workerReady || !worker || game.isTerminated() || game.pendingMove) {
+    if (!workerReady || !pool || game.isTerminated() || game.pendingMove) {
       cancelPrecompute();
       return;
     }
@@ -158,7 +137,7 @@
         precomputedPlans.delete(key);
         return plan;
       }
-      if (workerReady && worker) {
+      if (workerReady && pool) {
         cancelPrecompute();
         urgentSpawnPending = true;
         const balSnap = {
@@ -166,13 +145,12 @@
           countFours: balanceState.countFours,
         };
         const boardCopy = Logic.cloneBoard(afterBoard);
-        return callWorker({
-          type: "CHOOSE_SPAWN",
-          afterBoard: boardCopy,
-          hijackMode: HIJACK_MODE,
-          balanceState: balSnap,
-        })
-          .then((resp) => (resp && resp.spawnPlan ? resp.spawnPlan : fallbackBalancedSpawn(boardCopy)))
+        return pool
+          .chooseSpawn(boardCopy, {
+            mode: HIJACK_MODE,
+            balanceState: balSnap,
+          })
+          .then((spawnPlan) => spawnPlan || fallbackBalancedSpawn(boardCopy))
           .catch(() => fallbackBalancedSpawn(boardCopy))
           .finally(() => {
             urgentSpawnPending = false;
@@ -196,8 +174,9 @@
     },
   });
 
-  if (worker) {
-    callWorker({ type: "INIT" })
+  if (pool) {
+    pool
+      .init()
       .then(() => {
         workerReady = true;
         precomputeNextSpawns(game.board);

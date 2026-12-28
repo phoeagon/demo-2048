@@ -119,7 +119,6 @@
       let s12 = 0, s13 = 0, s14 = 0, s15 = 0;
       for (let k = 0; k < kLen; k++) {
         const w = weight[wBase + k];
-        if (w === 0) continue;
         const cBase = k * 16;
         s0 += w * colBuf[cBase];
         s1 += w * colBuf[cBase + 1];
@@ -287,6 +286,404 @@
       probs[values[i]] = raw[i] / sum;
     }
     return { values: values, probs: probs, maxAllowed: maxAllowed };
+  }
+
+  function emptyCells(board) {
+    const cells = [];
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        if (board[r][c] === 0) cells.push([r, c]);
+      }
+    }
+    return cells;
+  }
+
+  function cellPriority(board, r, c) {
+    const isCorner = (r === 0 || r === 3) && (c === 0 || c === 3);
+    const isEdge = r === 0 || r === 3 || c === 0 || c === 3;
+    let score = isCorner ? 10 : isEdge ? 4 : 1;
+    const dirs = [
+      [-1, 0],
+      [1, 0],
+      [0, -1],
+      [0, 1],
+    ];
+    for (let d = 0; d < 4; d++) {
+      const nr = r + dirs[d][0];
+      const nc = c + dirs[d][1];
+      if (nr >= 0 && nr < 4 && nc >= 0 && nc < 4 && board[nr][nc] > 0) {
+        score += Math.log2(board[nr][nc]);
+      }
+    }
+    return score;
+  }
+
+  function hasLineOfSightMatch(board, r, c, value) {
+    const dirs = [
+      [-1, 0],
+      [1, 0],
+      [0, -1],
+      [0, 1],
+    ];
+    for (let d = 0; d < 4; d++) {
+      const dr = dirs[d][0];
+      const dc = dirs[d][1];
+      let nr = r + dr;
+      let nc = c + dc;
+      while (nr >= 0 && nr < 4 && nc >= 0 && nc < 4) {
+        const v = board[nr][nc];
+        if (v !== 0) {
+          if (v === value) return true;
+          break;
+        }
+        nr += dr;
+        nc += dc;
+      }
+    }
+    return false;
+  }
+
+  function getSpawnCandidatePairs(afterBoard, mode, empty) {
+    const pairs = [];
+    if (mode === "balanced_2_4" || mode === "best_2_4" || mode === "balanced_devil") {
+      for (let i = 0; i < empty.length; i++) {
+        const r = empty[i][0];
+        const c = empty[i][1];
+        pairs.push({ r: r, c: c, value: 2 });
+        pairs.push({ r: r, c: c, value: 4 });
+      }
+      return { pairs: pairs, allowedValues: null, probs: null };
+    }
+
+    if (mode === "balanced_scaled") {
+      let maxTile = 0;
+      for (let r = 0; r < 4; r++) {
+        for (let c = 0; c < 4; c++) {
+          if (afterBoard[r][c] > maxTile) maxTile = afterBoard[r][c];
+        }
+      }
+      const dist = scaledSpawnDistribution(maxTile);
+      const allowedValues = dist.values;
+      const prioritizedEmpty = empty
+        .map(([r, c]) => ({ r: r, c: c, pri: cellPriority(afterBoard, r, c) }))
+        .sort((a, b) => b.pri - a.pri);
+      const baseCells =
+        prioritizedEmpty.length <= 8 ? prioritizedEmpty : prioritizedEmpty.slice(0, 8);
+      const topTwoCells = prioritizedEmpty.slice(0, 2);
+
+      for (let vi = 0; vi < allowedValues.length; vi++) {
+        const val = allowedValues[vi];
+        const cellKeys = new Set();
+        const addCell = (r, c) => {
+          const ck = r * 4 + c;
+          if (!cellKeys.has(ck)) {
+            cellKeys.add(ck);
+            pairs.push({ r: r, c: c, value: val });
+          }
+        };
+        if (val <= 4 || empty.length <= 8) {
+          for (let ci = 0; ci < empty.length; ci++) addCell(empty[ci][0], empty[ci][1]);
+        } else {
+          for (let ci = 0; ci < baseCells.length; ci++) addCell(baseCells[ci].r, baseCells[ci].c);
+          for (let ci = 0; ci < prioritizedEmpty.length; ci++) {
+            const p = prioritizedEmpty[ci];
+            if (hasLineOfSightMatch(afterBoard, p.r, p.c, val)) addCell(p.r, p.c);
+          }
+          for (let ci = 0; ci < topTwoCells.length; ci++) {
+            addCell(topTwoCells[ci].r, topTwoCells[ci].c);
+          }
+        }
+      }
+      return { pairs: pairs, allowedValues: allowedValues, probs: dist.probs };
+    }
+
+    // Mode 3: best_any
+    const valueSet = new Set([2, 4]);
+    let maxTile = 0;
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        const v = afterBoard[r][c];
+        if (v > 0) {
+          valueSet.add(v);
+          if (v > maxTile) maxTile = v;
+        }
+      }
+    }
+    valueSet.add(Math.min(Math.max(8, maxTile * 2), 2048));
+    const candidateValues = Array.from(valueSet).sort((a, b) => a - b);
+
+    const prioritizedEmpty = empty
+      .map(([r, c]) => ({ r: r, c: c, pri: cellPriority(afterBoard, r, c) }))
+      .sort((a, b) => b.pri - a.pri);
+    const baseCells =
+      prioritizedEmpty.length <= 8 ? prioritizedEmpty : prioritizedEmpty.slice(0, 8);
+    const topTwoCells = prioritizedEmpty.slice(0, 2);
+
+    for (let vi = 0; vi < candidateValues.length; vi++) {
+      const val = candidateValues[vi];
+      const cellKeys = new Set();
+      const addCell = (r, c) => {
+        const ck = r * 4 + c;
+        if (!cellKeys.has(ck)) {
+          cellKeys.add(ck);
+          pairs.push({ r: r, c: c, value: val });
+        }
+      };
+      if (val <= 4) {
+        for (let ci = 0; ci < baseCells.length; ci++) addCell(baseCells[ci].r, baseCells[ci].c);
+      } else {
+        for (let ci = 0; ci < prioritizedEmpty.length; ci++) {
+          const p = prioritizedEmpty[ci];
+          if (hasLineOfSightMatch(afterBoard, p.r, p.c, val)) addCell(p.r, p.c);
+        }
+        for (let ci = 0; ci < topTwoCells.length; ci++) {
+          addCell(topTwoCells[ci].r, topTwoCells[ci].c);
+        }
+      }
+    }
+    return { pairs: pairs, allowedValues: null, probs: null };
+  }
+
+  function collectSpawnAfterstates(afterBoard, mode) {
+    const empty = emptyCells(afterBoard);
+    if (empty.length === 0) {
+      return { count: 0, keys: [], expsFlat: new Uint8Array(0) };
+    }
+    const spec = getSpawnCandidatePairs(afterBoard, mode || "balanced_2_4", empty);
+    const seen = new Map();
+    for (let i = 0; i < spec.pairs.length; i++) {
+      const p = spec.pairs[i];
+      const bSpawn = Logic.cloneBoard(afterBoard);
+      bSpawn[p.r][p.c] = p.value;
+      for (let a = 0; a < 4; a++) {
+        const res = Logic.slideBoard(bSpawn, a);
+        if (!res.moved) continue;
+        const key = Logic.boardKey(res.board);
+        if (!seen.has(key)) {
+          seen.set(key, Logic.boardToExps(res.board));
+        }
+      }
+    }
+    const count = seen.size;
+    const keys = new Array(count);
+    const expsFlat = new Uint8Array(count * 16);
+    let idx = 0;
+    seen.forEach((exps, key) => {
+      keys[idx] = key;
+      expsFlat.set(exps, idx * 16);
+      idx++;
+    });
+    return { count: count, keys: keys, expsFlat: expsFlat };
+  }
+
+  function selectSpawnFromCache(afterBoard, evalAfterFn, options) {
+    const opts = options || {};
+    const mode = opts.mode || "balanced_2_4";
+    const gamma = typeof opts.gamma === "number" ? opts.gamma : 0.99;
+    const rewardScale = typeof opts.rewardScale === "number" ? opts.rewardScale : 1;
+    const balanceState = opts.balanceState || { totalSpawns: 0, countFours: 0 };
+    const t0 =
+      typeof opts.t0 === "number"
+        ? opts.t0
+        : typeof performance !== "undefined"
+        ? performance.now()
+        : Date.now();
+
+    const empty = emptyCells(afterBoard);
+    if (empty.length === 0) return null;
+
+    const evalCandidate = (r, c, value) => {
+      const bSpawn = Logic.cloneBoard(afterBoard);
+      bSpawn[r][c] = value;
+      let bestQ = -Infinity;
+      for (let a = 0; a < 4; a++) {
+        const res = Logic.slideBoard(bSpawn, a);
+        if (!res.moved) continue;
+        const q = res.gained * rewardScale + gamma * evalAfterFn(res.board);
+        if (q > bestQ) bestQ = q;
+      }
+      return bestQ;
+    };
+
+    const buildResult = (plan) => ({
+      row: plan.row,
+      col: plan.col,
+      value: plan.value,
+      score: Number.isFinite(plan.score) ? plan.score : null,
+      mode: mode,
+      source: "nn",
+      uniqueEvals: typeof opts.uniqueEvals === "number" ? opts.uniqueEvals : 0,
+      elapsedMs: (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0,
+    });
+
+    if (mode === "balanced_2_4" || mode === "best_2_4") {
+      let best2 = { row: empty[0][0], col: empty[0][1], value: 2, score: -Infinity };
+      let best4 = { row: empty[0][0], col: empty[0][1], value: 4, score: -Infinity };
+      let lethalCount = 0;
+
+      for (let i = 0; i < empty.length; i++) {
+        const r = empty[i][0];
+        const c = empty[i][1];
+        const q2 = evalCandidate(r, c, 2);
+        if (!Number.isFinite(q2)) lethalCount++;
+        if (q2 > best2.score) best2 = { row: r, col: c, value: 2, score: q2 };
+        const q4 = evalCandidate(r, c, 4);
+        if (!Number.isFinite(q4)) lethalCount++;
+        if (q4 > best4.score) best4 = { row: r, col: c, value: 4, score: q4 };
+      }
+
+      if (mode === "best_2_4") {
+        return buildResult(best4.score > best2.score ? best4 : best2);
+      }
+
+      const totalSpawns = Number(balanceState.totalSpawns) || 0;
+      const countFours = Number(balanceState.countFours) || 0;
+      const fourBalance = 0.1 * totalSpawns - countFours;
+      const inDanger = empty.length <= 3 || lethalCount > 0;
+      const diff = best4.score - best2.score;
+
+      let chosen = best2;
+      if (!Number.isFinite(best2.score) && Number.isFinite(best4.score)) {
+        chosen = best4;
+      } else if (!Number.isFinite(best4.score) && Number.isFinite(best2.score)) {
+        chosen = best2;
+      } else if (fourBalance >= 0.9 && !inDanger && diff > -0.2) {
+        chosen = best4;
+      } else if (fourBalance <= -1.5) {
+        chosen = (inDanger && diff > 0.12) || diff > 0.35 ? best4 : best2;
+      } else {
+        const thresh = (inDanger ? 0.04 : 0.09) - 0.1 * fourBalance;
+        chosen = diff > thresh ? best4 : best2;
+      }
+      return buildResult(chosen);
+    }
+
+    if (mode === "balanced_devil") {
+      let worst2 = { row: empty[0][0], col: empty[0][1], value: 2, score: Infinity };
+      let worst4 = { row: empty[0][0], col: empty[0][1], value: 4, score: Infinity };
+
+      for (let i = 0; i < empty.length; i++) {
+        const r = empty[i][0];
+        const c = empty[i][1];
+        const q2 = evalCandidate(r, c, 2);
+        if (q2 < worst2.score) worst2 = { row: r, col: c, value: 2, score: q2 };
+        const q4 = evalCandidate(r, c, 4);
+        if (q4 < worst4.score) worst4 = { row: r, col: c, value: 4, score: q4 };
+      }
+
+      const totalSpawns = Number(balanceState.totalSpawns) || 0;
+      const countFours = Number(balanceState.countFours) || 0;
+      const fourBalance = 0.1 * totalSpawns - countFours;
+      const inDanger = empty.length <= 3;
+      const hurtDiff = worst2.score - worst4.score;
+
+      let chosen = worst2;
+      if (!Number.isFinite(worst2.score)) {
+        chosen = worst2;
+      } else if (!Number.isFinite(worst4.score)) {
+        chosen = worst4;
+      } else if (fourBalance >= 0.9 && hurtDiff > -0.2) {
+        chosen = worst4;
+      } else if (fourBalance <= -1.5) {
+        chosen = (inDanger && hurtDiff > 0.12) || hurtDiff > 0.35 ? worst4 : worst2;
+      } else {
+        const thresh = (inDanger ? 0.04 : 0.09) - 0.1 * fourBalance;
+        chosen = hurtDiff > thresh ? worst4 : worst2;
+      }
+      return buildResult(chosen);
+    }
+
+    const spec = getSpawnCandidatePairs(afterBoard, mode, empty);
+
+    if (mode === "balanced_scaled") {
+      const allowedValues = spec.allowedValues;
+      const probs = spec.probs;
+      const credits = balanceState.credits || {};
+      const bestByVal = {};
+      for (let vi = 0; vi < allowedValues.length; vi++) {
+        const v = allowedValues[vi];
+        bestByVal[v] = { row: empty[0][0], col: empty[0][1], value: v, score: -Infinity };
+      }
+      let lethalCount = 0;
+      for (let i = 0; i < spec.pairs.length; i++) {
+        const p = spec.pairs[i];
+        const q = evalCandidate(p.r, p.c, p.value);
+        if (!Number.isFinite(q)) lethalCount++;
+        if (q > bestByVal[p.value].score) {
+          bestByVal[p.value] = { row: p.r, col: p.c, value: p.value, score: q };
+        }
+      }
+
+      const inDanger = empty.length <= 3 || lethalCount > 0;
+      const best2 = bestByVal[2];
+      let chosen = best2;
+
+      if (!Number.isFinite(best2.score)) {
+        for (let vi = 1; vi < allowedValues.length; vi++) {
+          const cand = bestByVal[allowedValues[vi]];
+          if (Number.isFinite(cand.score)) {
+            chosen = cand;
+            break;
+          }
+        }
+      } else {
+        let bestPayback = null;
+        let bestPaybackCredit = 0;
+        if (!inDanger) {
+          for (let vi = 1; vi < allowedValues.length; vi++) {
+            const val = allowedValues[vi];
+            const cand = bestByVal[val];
+            if (!Number.isFinite(cand.score)) continue;
+            const credit = Number(credits[val]) || 0;
+            const diff = cand.score - best2.score;
+            if (credit >= 0.9 && diff > -0.2 && credit > bestPaybackCredit) {
+              bestPayback = cand;
+              bestPaybackCredit = credit;
+            }
+          }
+        }
+        if (bestPayback) {
+          chosen = bestPayback;
+        } else {
+          let bestSurplus = 0;
+          for (let vi = 1; vi < allowedValues.length; vi++) {
+            const val = allowedValues[vi];
+            const cand = bestByVal[val];
+            if (!Number.isFinite(cand.score)) continue;
+            const credit = Number(credits[val]) || 0;
+            const diff = cand.score - best2.score;
+            const tierIdx = Math.max(0, Math.round(Math.log2(val)) - 2);
+            let thresh;
+            if (credit <= -1.5) {
+              thresh = (inDanger ? 0.12 : 0.35) + 0.06 * tierIdx;
+            } else {
+              thresh = (inDanger ? 0.04 : 0.09) + 0.04 * tierIdx - 0.1 * credit;
+            }
+            const surplus = diff - thresh;
+            if (surplus > bestSurplus) {
+              bestSurplus = surplus;
+              chosen = cand;
+            }
+          }
+        }
+      }
+
+      const res = buildResult(chosen);
+      res.probs = probs;
+      res.allowedValues = allowedValues;
+      return res;
+    }
+
+    // Mode 3: best_any
+    let bestAny = { row: empty[0][0], col: empty[0][1], value: 2, score: -Infinity };
+    for (let i = 0; i < spec.pairs.length; i++) {
+      const p = spec.pairs[i];
+      const q = evalCandidate(p.r, p.c, p.value);
+      if (q > bestAny.score) {
+        bestAny = { row: p.r, col: p.c, value: p.value, score: q };
+      }
+    }
+    return buildResult(bestAny);
   }
 
   class Board2048NetJS {
@@ -529,72 +926,20 @@
     }
 
     _emptyCells(board) {
-      const cells = [];
-      for (let r = 0; r < 4; r++) {
-        for (let c = 0; c < 4; c++) {
-          if (board[r][c] === 0) cells.push([r, c]);
-        }
-      }
-      return cells;
+      return emptyCells(board);
     }
 
     _cellPriority(board, r, c) {
-      const isCorner = (r === 0 || r === 3) && (c === 0 || c === 3);
-      const isEdge = r === 0 || r === 3 || c === 0 || c === 3;
-      let score = isCorner ? 10 : isEdge ? 4 : 1;
-      const dirs = [
-        [-1, 0],
-        [1, 0],
-        [0, -1],
-        [0, 1],
-      ];
-      for (let d = 0; d < 4; d++) {
-        const nr = r + dirs[d][0];
-        const nc = c + dirs[d][1];
-        if (nr >= 0 && nr < 4 && nc >= 0 && nc < 4 && board[nr][nc] > 0) {
-          score += Math.log2(board[nr][nc]);
-        }
-      }
-      return score;
+      return cellPriority(board, r, c);
     }
 
     _hasLineOfSightMatch(board, r, c, value) {
-      const dirs = [
-        [-1, 0],
-        [1, 0],
-        [0, -1],
-        [0, 1],
-      ];
-      for (let d = 0; d < 4; d++) {
-        const dr = dirs[d][0];
-        const dc = dirs[d][1];
-        let nr = r + dr;
-        let nc = c + dc;
-        while (nr >= 0 && nr < 4 && nc >= 0 && nc < 4) {
-          const v = board[nr][nc];
-          if (v !== 0) {
-            if (v === value) return true;
-            break;
-          }
-          nr += dr;
-          nc += dc;
-        }
-      }
-      return false;
+      return hasLineOfSightMatch(board, r, c, value);
     }
 
     chooseSpawn(afterBoard, options) {
       const opts = options || {};
-      const mode = opts.mode || "balanced_2_4";
-      const gamma = typeof opts.gamma === "number" ? opts.gamma : this.meta.gamma;
-      const rewardScale =
-        typeof opts.rewardScale === "number" ? opts.rewardScale : this.meta.reward_scale;
-      const balanceState = opts.balanceState || { totalSpawns: 0, countFours: 0 };
       const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
-
-      const empty = this._emptyCells(afterBoard);
-      if (empty.length === 0) return null;
-
       const afterCache = new Map();
       const evalAfter = (b) => {
         const key = Logic.boardKey(b);
@@ -605,303 +950,16 @@
         }
         return v;
       };
-
-      const evalCandidate = (r, c, value) => {
-        const bSpawn = Logic.cloneBoard(afterBoard);
-        bSpawn[r][c] = value;
-        let bestQ = -Infinity;
-        for (let a = 0; a < 4; a++) {
-          const res = Logic.slideBoard(bSpawn, a);
-          if (!res.moved) continue;
-          const q = res.gained * rewardScale + gamma * evalAfter(res.board);
-          if (q > bestQ) bestQ = q;
-        }
-        return bestQ;
-      };
-
-      const buildResult = (plan) => ({
-        row: plan.row,
-        col: plan.col,
-        value: plan.value,
-        score: Number.isFinite(plan.score) ? plan.score : null,
-        mode: mode,
-        source: "nn",
-        uniqueEvals: afterCache.size,
-        elapsedMs: (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0,
+      const res = selectSpawnFromCache(afterBoard, evalAfter, {
+        mode: opts.mode || "balanced_2_4",
+        gamma: typeof opts.gamma === "number" ? opts.gamma : this.meta.gamma,
+        rewardScale:
+          typeof opts.rewardScale === "number" ? opts.rewardScale : this.meta.reward_scale,
+        balanceState: opts.balanceState,
+        t0: t0,
       });
-
-      if (mode === "balanced_2_4" || mode === "best_2_4") {
-        let best2 = { row: empty[0][0], col: empty[0][1], value: 2, score: -Infinity };
-        let best4 = { row: empty[0][0], col: empty[0][1], value: 4, score: -Infinity };
-        let lethalCount = 0;
-
-        for (let i = 0; i < empty.length; i++) {
-          const r = empty[i][0];
-          const c = empty[i][1];
-          const q2 = evalCandidate(r, c, 2);
-          if (!Number.isFinite(q2)) lethalCount++;
-          if (q2 > best2.score) {
-            best2 = { row: r, col: c, value: 2, score: q2 };
-          }
-          const q4 = evalCandidate(r, c, 4);
-          if (!Number.isFinite(q4)) lethalCount++;
-          if (q4 > best4.score) {
-            best4 = { row: r, col: c, value: 4, score: q4 };
-          }
-        }
-
-        if (mode === "best_2_4") {
-          return buildResult(best4.score > best2.score ? best4 : best2);
-        }
-
-        // Mode 1: balanced_2_4 (~90% 2s / ~10% 4s, saving lethal spots & rebalancing)
-        const totalSpawns = Number(balanceState.totalSpawns) || 0;
-        const countFours = Number(balanceState.countFours) || 0;
-        const fourBalance = 0.1 * totalSpawns - countFours; // >0 means we owe 4s
-        const inDanger = empty.length <= 3 || lethalCount > 0;
-        const diff = best4.score - best2.score;
-
-        let chosen = best2;
-        if (!Number.isFinite(best2.score) && Number.isFinite(best4.score)) {
-          chosen = best4; // emergency save
-        } else if (!Number.isFinite(best4.score) && Number.isFinite(best2.score)) {
-          chosen = best2; // avoid lethal 4
-        } else if (fourBalance >= 0.9 && !inDanger && diff > -0.2) {
-          chosen = best4; // pay back owed 4 when board is safe
-        } else if (fourBalance <= -1.5) {
-          chosen = (inDanger && diff > 0.12) || diff > 0.35 ? best4 : best2;
-        } else {
-          const thresh = (inDanger ? 0.04 : 0.09) - 0.1 * fourBalance;
-          chosen = diff > thresh ? best4 : best2;
-        }
-        return buildResult(chosen);
-      }
-
-      if (mode === "balanced_devil") {
-        let worst2 = { row: empty[0][0], col: empty[0][1], value: 2, score: Infinity };
-        let worst4 = { row: empty[0][0], col: empty[0][1], value: 4, score: Infinity };
-
-        for (let i = 0; i < empty.length; i++) {
-          const r = empty[i][0];
-          const c = empty[i][1];
-          const q2 = evalCandidate(r, c, 2);
-          if (q2 < worst2.score) {
-            worst2 = { row: r, col: c, value: 2, score: q2 };
-          }
-          const q4 = evalCandidate(r, c, 4);
-          if (q4 < worst4.score) {
-            worst4 = { row: r, col: c, value: 4, score: q4 };
-          }
-        }
-
-        const totalSpawns = Number(balanceState.totalSpawns) || 0;
-        const countFours = Number(balanceState.countFours) || 0;
-        const fourBalance = 0.1 * totalSpawns - countFours; // >0 means we owe 4s
-        const inDanger = empty.length <= 3;
-        const hurtDiff = worst2.score - worst4.score; // >0 means 4 hurts more than 2
-
-        let chosen = worst2;
-        if (!Number.isFinite(worst2.score)) {
-          chosen = worst2; // kill shot without spending a 4
-        } else if (!Number.isFinite(worst4.score)) {
-          chosen = worst4; // kill shot with 4
-        } else if (fourBalance >= 0.9 && hurtDiff > -0.2) {
-          chosen = worst4; // pay back owed 4 at its worst cell
-        } else if (fourBalance <= -1.5) {
-          chosen = (inDanger && hurtDiff > 0.12) || hurtDiff > 0.35 ? worst4 : worst2;
-        } else {
-          const thresh = (inDanger ? 0.04 : 0.09) - 0.1 * fourBalance;
-          chosen = hurtDiff > thresh ? worst4 : worst2;
-        }
-        return buildResult(chosen);
-      }
-
-      if (mode === "balanced_scaled") {
-        let maxTile = 0;
-        for (let r = 0; r < 4; r++) {
-          for (let c = 0; c < 4; c++) {
-            if (afterBoard[r][c] > maxTile) maxTile = afterBoard[r][c];
-          }
-        }
-        const dist = scaledSpawnDistribution(maxTile);
-        const allowedValues = dist.values;
-        const probs = dist.probs;
-        const credits = balanceState.credits || {};
-
-        const prioritizedEmpty = empty
-          .map(([r, c]) => ({ r: r, c: c, pri: this._cellPriority(afterBoard, r, c) }))
-          .sort((a, b) => b.pri - a.pri);
-        const baseCells =
-          prioritizedEmpty.length <= 8 ? prioritizedEmpty : prioritizedEmpty.slice(0, 8);
-        const topTwoCells = prioritizedEmpty.slice(0, 2);
-
-        const bestByVal = {};
-        let lethalCount = 0;
-        for (let vi = 0; vi < allowedValues.length; vi++) {
-          const val = allowedValues[vi];
-          const cellKeys = new Set();
-          const cellsToCheck = [];
-          const addCell = (r, c) => {
-            const ck = r * 4 + c;
-            if (!cellKeys.has(ck)) {
-              cellKeys.add(ck);
-              cellsToCheck.push([r, c]);
-            }
-          };
-
-          if (val <= 4) {
-            for (let ci = 0; ci < empty.length; ci++) addCell(empty[ci][0], empty[ci][1]);
-          } else if (empty.length <= 8) {
-            for (let ci = 0; ci < empty.length; ci++) addCell(empty[ci][0], empty[ci][1]);
-          } else {
-            for (let ci = 0; ci < baseCells.length; ci++) addCell(baseCells[ci].r, baseCells[ci].c);
-            for (let ci = 0; ci < prioritizedEmpty.length; ci++) {
-              const p = prioritizedEmpty[ci];
-              if (this._hasLineOfSightMatch(afterBoard, p.r, p.c, val)) {
-                addCell(p.r, p.c);
-              }
-            }
-            for (let ci = 0; ci < topTwoCells.length; ci++) {
-              addCell(topTwoCells[ci].r, topTwoCells[ci].c);
-            }
-          }
-
-          let bestForVal = { row: empty[0][0], col: empty[0][1], value: val, score: -Infinity };
-          for (let ci = 0; ci < cellsToCheck.length; ci++) {
-            const r = cellsToCheck[ci][0];
-            const c = cellsToCheck[ci][1];
-            const q = evalCandidate(r, c, val);
-            if (!Number.isFinite(q)) lethalCount++;
-            if (q > bestForVal.score) {
-              bestForVal = { row: r, col: c, value: val, score: q };
-            }
-          }
-          bestByVal[val] = bestForVal;
-        }
-
-        const inDanger = empty.length <= 3 || lethalCount > 0;
-        const best2 = bestByVal[2];
-        let chosen = best2;
-
-        if (!Number.isFinite(best2.score)) {
-          // Emergency save: pick smallest alive tier
-          for (let vi = 1; vi < allowedValues.length; vi++) {
-            const cand = bestByVal[allowedValues[vi]];
-            if (Number.isFinite(cand.score)) {
-              chosen = cand;
-              break;
-            }
-          }
-        } else {
-          // Check payback for any owed tier v >= 4 when safe
-          let bestPayback = null;
-          let bestPaybackCredit = 0;
-          if (!inDanger) {
-            for (let vi = 1; vi < allowedValues.length; vi++) {
-              const val = allowedValues[vi];
-              const cand = bestByVal[val];
-              if (!Number.isFinite(cand.score)) continue;
-              const credit = Number(credits[val]) || 0;
-              const diff = cand.score - best2.score;
-              if (credit >= 0.9 && diff > -0.2 && credit > bestPaybackCredit) {
-                bestPayback = cand;
-                bestPaybackCredit = credit;
-              }
-            }
-          }
-
-          if (bestPayback) {
-            chosen = bestPayback;
-          } else {
-            // Normal / borrowing decision: pick tier with highest surplus above its threshold
-            let bestSurplus = 0;
-            for (let vi = 1; vi < allowedValues.length; vi++) {
-              const val = allowedValues[vi];
-              const cand = bestByVal[val];
-              if (!Number.isFinite(cand.score)) continue;
-              const credit = Number(credits[val]) || 0;
-              const diff = cand.score - best2.score;
-              const tierIdx = Math.max(0, Math.round(Math.log2(val)) - 2);
-              let thresh;
-              if (credit <= -1.5) {
-                thresh = (inDanger ? 0.12 : 0.35) + 0.06 * tierIdx;
-              } else {
-                thresh = (inDanger ? 0.04 : 0.09) + 0.04 * tierIdx - 0.1 * credit;
-              }
-              const surplus = diff - thresh;
-              if (surplus > bestSurplus) {
-                bestSurplus = surplus;
-                chosen = cand;
-              }
-            }
-          }
-        }
-
-        const res = buildResult(chosen);
-        res.probs = probs;
-        res.allowedValues = allowedValues;
-        return res;
-      }
-
-      // Mode 3: best_any (spawn any high-value tile maximizing exact 1-ply lookahead Q*)
-      const valueSet = new Set([2, 4]);
-      let maxTile = 0;
-      for (let r = 0; r < 4; r++) {
-        for (let c = 0; c < 4; c++) {
-          const v = afterBoard[r][c];
-          if (v > 0) {
-            valueSet.add(v);
-            if (v > maxTile) maxTile = v;
-          }
-        }
-      }
-      valueSet.add(Math.min(Math.max(8, maxTile * 2), 2048));
-      const candidateValues = Array.from(valueSet).sort((a, b) => a - b);
-
-      const prioritizedEmpty = empty
-        .map(([r, c]) => ({ r: r, c: c, pri: this._cellPriority(afterBoard, r, c) }))
-        .sort((a, b) => b.pri - a.pri);
-      const baseCells =
-        prioritizedEmpty.length <= 8 ? prioritizedEmpty : prioritizedEmpty.slice(0, 8);
-      const topTwoCells = prioritizedEmpty.slice(0, 2);
-
-      let bestAny = { row: empty[0][0], col: empty[0][1], value: 2, score: -Infinity };
-      for (let vi = 0; vi < candidateValues.length; vi++) {
-        const val = candidateValues[vi];
-        const cellKeys = new Set();
-        const cellsToCheck = [];
-        const addCell = (r, c) => {
-          const ck = r * 4 + c;
-          if (!cellKeys.has(ck)) {
-            cellKeys.add(ck);
-            cellsToCheck.push([r, c]);
-          }
-        };
-
-        if (val <= 4) {
-          for (let ci = 0; ci < baseCells.length; ci++) addCell(baseCells[ci].r, baseCells[ci].c);
-        } else {
-          for (let ci = 0; ci < prioritizedEmpty.length; ci++) {
-            const p = prioritizedEmpty[ci];
-            if (this._hasLineOfSightMatch(afterBoard, p.r, p.c, val)) {
-              addCell(p.r, p.c);
-            }
-          }
-          for (let ci = 0; ci < topTwoCells.length; ci++) {
-            addCell(topTwoCells[ci].r, topTwoCells[ci].c);
-          }
-        }
-
-        for (let ci = 0; ci < cellsToCheck.length; ci++) {
-          const r = cellsToCheck[ci][0];
-          const c = cellsToCheck[ci][1];
-          const q = evalCandidate(r, c, val);
-          if (q > bestAny.score) {
-            bestAny = { row: r, col: c, value: val, score: q };
-          }
-        }
-      }
-      return buildResult(bestAny);
+      if (res) res.uniqueEvals = afterCache.size;
+      return res;
     }
 
     precomputeSpawnsForBoard(board, options) {
@@ -922,5 +980,7 @@
     decodeFloat16Buffer: decodeFloat16Buffer,
     Board2048NetJS: Board2048NetJS,
     scaledSpawnDistribution: scaledSpawnDistribution,
+    collectSpawnAfterstates: collectSpawnAfterstates,
+    selectSpawnFromCache: selectSpawnFromCache,
   };
 })(typeof globalThis !== "undefined" ? globalThis : this);
