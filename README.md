@@ -12,7 +12,8 @@ Both demos run the exported 1M-step **`float16` neural network (2.42 MB)** local
 2. **Full AI & Spawn Lab (`docs/lab.html`)**
    - Interactive AI playback: **Step** (`.`), **Play / Pause** (`Space`), **Fast-Forward** (`F`), **+10 / +50 Burst**, **Hint** + 4-direction Q-value bars (`↑ → ↓ ←`).
    - Search modes: `1-Ply (Fast)`, `1-Ply + D4 (8×)`, `2-Ply Expectimax` (with leaf deduplication).
-   - All 4 tile generation modes: `1: Balanced 2/4 (~90/10)` (default), `Off (Fair RNG)`, `2: Best 2 or 4`, `3: Best Any Tile`.
+   - All 5 tile generation modes: `1: Balanced 2/4 (~90/10)` (default), `Balanced Scaled (≤ max/512, ≤¼×)`, `Off (Fair RNG)`, `2: Best 2 or 4`, `3: Best Any Tile`.
+     - **Balanced Scaled**: unlocks powers of 2 up to `max(4, floor(maxTile / 512))` (e.g. `8` at `4096`, `16` at `8192`) with target weights `w(2)=0.9, w(4)=0.1, w(2v)=0.25·w(v)` (normalized so every larger tier has **≤ ¼** the probability of the previous tier), using per-tier credit/debt balancing.
    - `Auto-continue 2048`, `Auto-restart`, live `4s%` balance stats, and checkpoint metadata card.
 
 Preview locally:

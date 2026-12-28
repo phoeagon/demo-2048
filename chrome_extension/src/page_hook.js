@@ -6,10 +6,29 @@
   window.__GAME2048_PAGE_HOOK_INSTALLED__ = true;
 
   let hooked = false;
-  let hijackMode = "off"; // "off" | "balanced_2_4" | "best_2_4" | "best_any"
-  let pendingOneShot = null; // { boardKey, row, col, value, source }
-  const precomputedPlans = new Map(); // boardKey -> { row, col, value, source }
-  const balanceState = { totalSpawns: 0, countFours: 0 };
+  let hijackMode = "off"; // "off" | "balanced_2_4" | "balanced_scaled" | "best_2_4" | "best_any"
+  let pendingOneShot = null; // { boardKey, row, col, value, source, probs, allowedValues }
+  const precomputedPlans = new Map(); // boardKey -> { row, col, value, source, probs, allowedValues }
+  const balanceState = { totalSpawns: 0, countFours: 0, counts: {}, credits: {} };
+
+  function scaledSpawnDistribution(maxTile) {
+    const maxAllowed = Math.max(4, Math.floor((Number(maxTile) || 0) / 512));
+    const values = [];
+    const raw = [];
+    let v = 2;
+    while (v <= maxAllowed) {
+      values.push(v);
+      if (v === 2) raw.push(0.9);
+      else if (v === 4) raw.push(0.1);
+      else raw.push(raw[raw.length - 1] * 0.25);
+      v *= 2;
+    }
+    let sum = 0;
+    for (let i = 0; i < raw.length; i++) sum += raw[i];
+    const probs = {};
+    for (let i = 0; i < values.length; i++) probs[values[i]] = raw[i] / sum;
+    return { values: values, probs: probs, maxAllowed: maxAllowed };
+  }
 
   function boardKey(board) {
     let s = "";
@@ -77,7 +96,39 @@
       return { row: empty[0][0], col: empty[0][1], value: Math.max(4, Math.min(maxTile, 2048)), source: "fallback" };
     }
 
-    // Mode 1 (balanced_2_4) / Mode 2 (best_2_4) quick heuristic
+    // Mode 1 (balanced_2_4) / Balanced Scaled / Mode 2 (best_2_4) quick heuristic
+    if (mode === "balanced_scaled") {
+      const dist = scaledSpawnDistribution(maxTile);
+      let chosenVal = 2;
+      for (let i = 1; i < dist.values.length; i++) {
+        const val = dist.values[i];
+        if ((Number(balanceState.credits[val]) || 0) >= 0.9) {
+          chosenVal = val;
+          break;
+        }
+      }
+      let bestCell = empty[0];
+      let bestScore = -1e9;
+      for (let i = 0; i < empty.length; i++) {
+        const r = empty[i][0];
+        const c = empty[i][1];
+        const isCorner = (r === 0 || r === 3) && (c === 0 || c === 3);
+        const s = (isCorner ? 3 : 0) + (hasAdjacentMatch(board, r, c, chosenVal) ? 10 : 0);
+        if (s > bestScore) {
+          bestScore = s;
+          bestCell = [r, c];
+        }
+      }
+      return {
+        row: bestCell[0],
+        col: bestCell[1],
+        value: chosenVal,
+        source: "fallback",
+        probs: dist.probs,
+        allowedValues: dist.values,
+      };
+    }
+
     let wantFour = false;
     if (mode === "balanced_2_4") {
       const balance = 0.1 * balanceState.totalSpawns - balanceState.countFours;
@@ -192,9 +243,32 @@
         }
       }
 
+      let maxTileBefore = 0;
+      for (let r = 0; r < 4; r++) {
+        for (let c = 0; c < 4; c++) {
+          if (extracted.board[r][c] > maxTileBefore) maxTileBefore = extracted.board[r][c];
+        }
+      }
+
       balanceState.totalSpawns++;
+      balanceState.counts[plan.value] = (balanceState.counts[plan.value] || 0) + 1;
       if (plan.value === 4) {
         balanceState.countFours++;
+      }
+      if (hijackMode === "balanced_scaled") {
+        const dist =
+          plan.probs && Array.isArray(plan.allowedValues)
+            ? { values: plan.allowedValues, probs: plan.probs }
+            : scaledSpawnDistribution(maxTileBefore);
+        for (let i = 0; i < dist.values.length; i++) {
+          const v = dist.values[i];
+          if (v >= 4) {
+            balanceState.credits[v] = (Number(balanceState.credits[v]) || 0) + dist.probs[v];
+          }
+        }
+        if (plan.value >= 4) {
+          balanceState.credits[plan.value] = (Number(balanceState.credits[plan.value]) || 0) - 1;
+        }
       }
 
       emit("__game2048_tile_spawned", {
@@ -205,6 +279,8 @@
         boardKey: key,
         totalSpawns: balanceState.totalSpawns,
         countFours: balanceState.countFours,
+        counts: Object.assign({}, balanceState.counts),
+        credits: Object.assign({}, balanceState.credits),
       });
     };
 
@@ -260,6 +336,8 @@
     if (d.resetBalance) {
       balanceState.totalSpawns = 0;
       balanceState.countFours = 0;
+      balanceState.counts = {};
+      balanceState.credits = {};
       pendingOneShot = null;
       precomputedPlans.clear();
     }
@@ -278,6 +356,8 @@
       col: d.col,
       value: d.value,
       source: d.source || "nn",
+      probs: d.probs || null,
+      allowedValues: d.allowedValues || null,
     };
   });
 

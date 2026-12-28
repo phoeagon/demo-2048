@@ -56,7 +56,15 @@ class TestDocsDemo(unittest.TestCase):
         # Clean default page: balanced 2/4 only, zero extra AI/customization controls
         self.assertIn("app_default.js", index_html)
         self.assertIn("./lab.html", index_html)
-        for forbidden_id in ("sel-mode", "sel-hijack", "btn-step", "btn-play", "btn-ff", "btn-hint"):
+        for forbidden_id in (
+            "sel-mode",
+            "sel-hijack",
+            "btn-step",
+            "btn-play",
+            "btn-ff",
+            "btn-hint",
+            "balanced_scaled",
+        ):
             self.assertNotIn(forbidden_id, index_html, f"Clean index.html should not contain {forbidden_id}")
 
         # Full Lab page: all customization & AI playback controls
@@ -65,6 +73,7 @@ class TestDocsDemo(unittest.TestCase):
         for required_id in (
             "sel-mode",
             "sel-hijack",
+            "balanced_scaled",
             "btn-step",
             "btn-play",
             "btn-ff",

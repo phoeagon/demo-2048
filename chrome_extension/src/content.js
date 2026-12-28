@@ -11,9 +11,9 @@
 
   const state = {
     mode: "1ply",
-    hijackMode: "off", // "off" | "balanced_2_4" | "best_2_4" | "best_any"
+    hijackMode: "off", // "off" | "balanced_2_4" | "balanced_scaled" | "best_2_4" | "best_any"
     hookReady: false,
-    balanceState: { totalSpawns: 0, countFours: 0 },
+    balanceState: { totalSpawns: 0, countFours: 0, counts: {}, credits: {} },
     lastSpawn: null,
     precomputeSeq: 0,
     speedMs: 120,
@@ -37,7 +37,7 @@
 
   function syncHijackConfig(resetBalance) {
     if (resetBalance) {
-      state.balanceState = { totalSpawns: 0, countFours: 0 };
+      state.balanceState = { totalSpawns: 0, countFours: 0, counts: {}, credits: {} };
       state.lastSpawn = null;
     }
     emitPageEvent("__game2048_hijack_config", {
@@ -59,6 +59,8 @@
         balanceState: {
           totalSpawns: state.balanceState.totalSpawns,
           countFours: state.balanceState.countFours,
+          counts: Object.assign({}, state.balanceState.counts),
+          credits: Object.assign({}, state.balanceState.credits),
         },
       });
       if (seq !== state.precomputeSeq || state.hijackMode === "off") return;
@@ -287,6 +289,8 @@
         balanceState: {
           totalSpawns: state.balanceState.totalSpawns,
           countFours: state.balanceState.countFours,
+          counts: Object.assign({}, state.balanceState.counts),
+          credits: Object.assign({}, state.balanceState.credits),
         },
       });
     } catch (err) {
@@ -327,6 +331,8 @@
         col: resp.spawnPlan.col,
         value: resp.spawnPlan.value,
         source: resp.spawnPlan.source || "nn",
+        probs: resp.spawnPlan.probs || null,
+        allowedValues: resp.spawnPlan.allowedValues || null,
       });
     }
 
@@ -635,6 +641,7 @@
           <select id="sel-hijack">
             <option value="off">Off (Fair RNG)</option>
             <option value="balanced_2_4">1: Balanced 2/4 (~90/10)</option>
+            <option value="balanced_scaled">Balanced Scaled (≤ max/512)</option>
             <option value="best_2_4">2: Best 2 or 4</option>
             <option value="best_any">3: Best Any Tile</option>
           </select>
@@ -744,8 +751,24 @@
         parts.push("Hook active");
       }
       if (b.totalSpawns > 0) {
-        const pct = ((100 * b.countFours) / b.totalSpawns).toFixed(1);
-        parts.push("4s: " + pct + "% (" + b.countFours + "/" + b.totalSpawns + ")");
+        if (state.hijackMode === "balanced_scaled" && b.counts) {
+          const tiers = Object.keys(b.counts)
+            .map((k) => Number(k))
+            .filter((v) => v >= 4 && b.counts[v] > 0)
+            .sort((a, c) => a - c);
+          if (tiers.length > 0) {
+            parts.push(
+              tiers
+                .map((v) => v + ": " + ((100 * b.counts[v]) / b.totalSpawns).toFixed(1) + "%")
+                .join(" · ")
+            );
+          } else {
+            parts.push("4+: 0.0% (0/" + b.totalSpawns + ")");
+          }
+        } else {
+          const pct = ((100 * b.countFours) / b.totalSpawns).toFixed(1);
+          parts.push("4s: " + pct + "% (" + b.countFours + "/" + b.totalSpawns + ")");
+        }
       }
       elHijackInfo.textContent = parts.join(" · ");
     }
@@ -880,6 +903,12 @@
     if (typeof d.totalSpawns === "number" && typeof d.countFours === "number") {
       state.balanceState.totalSpawns = d.totalSpawns;
       state.balanceState.countFours = d.countFours;
+    }
+    if (d.counts && typeof d.counts === "object") {
+      state.balanceState.counts = Object.assign({}, d.counts);
+    }
+    if (d.credits && typeof d.credits === "object") {
+      state.balanceState.credits = Object.assign({}, d.credits);
     }
     renderUI();
     if (state.running === null && state.hijackMode !== "off") {

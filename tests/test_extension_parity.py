@@ -454,6 +454,132 @@ class TestExtensionParity(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
             self.assertIn("HOOK_OK", proc.stdout)
 
+    @unittest.skipUnless(
+        JSC_BIN.exists() and MODEL_META.exists() and WEIGHTS_BIN.exists(),
+        "Requires jsc and exported model",
+    )
+    def test_balanced_scaled_mode_in_jsc(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            driver = Path(tmpdir) / "scaled_driver.js"
+            driver.write_text(
+                f"""
+                load({json.dumps(str(GAME_LOGIC_JS))});
+                load({json.dumps(str(INFERENCE_JS))});
+                const meta = JSON.parse(readFile({json.dumps(str(MODEL_META))}));
+                const raw = readFile({json.dumps(str(WEIGHTS_BIN))}, "binary");
+                const buf = raw instanceof ArrayBuffer
+                  ? raw
+                  : raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+                const weights = Board2048Inference.decodeFloat16Buffer(buf);
+                const net = new Board2048Inference.Board2048NetJS(meta, weights);
+
+                // 1) Verify scaledSpawnDistribution invariants
+                const testMaxes = [2, 1024, 2048, 4096, 8192, 16384, 65536];
+                for (const m of testMaxes) {{
+                  const dist = Board2048Inference.scaledSpawnDistribution(m);
+                  const expectedMax = Math.max(4, Math.floor(m / 512));
+                  if (dist.maxAllowed !== expectedMax) {{
+                    throw new Error("bad maxAllowed for " + m + ": " + dist.maxAllowed);
+                  }}
+                  let sum = 0;
+                  for (let i = 0; i < dist.values.length; i++) {{
+                    const v = dist.values[i];
+                    sum += dist.probs[v];
+                    if (i > 0) {{
+                      const prev = dist.values[i - 1];
+                      const ratio = dist.probs[v] / dist.probs[prev];
+                      if (ratio > 0.25 + 1e-12) {{
+                        throw new Error("ratio > 0.25 for m=" + m + " " + prev + "->" + v + ": " + ratio);
+                      }}
+                    }}
+                  }}
+                  if (Math.abs(sum - 1.0) > 1e-12) {{
+                    throw new Error("probs do not sum to 1 for m=" + m + ": " + sum);
+                  }}
+                }}
+
+                // 2) Verify chooseSpawn never exceeds max(4, maxTile / 512)
+                const boardsByMax = [
+                  [2048, [[2048, 1024, 512, 0], [256, 128, 64, 32], [16, 8, 4, 2], [0, 0, 0, 0]]],
+                  [4096, [[4096, 1024, 512, 0], [256, 128, 64, 32], [16, 8, 4, 2], [0, 0, 0, 0]]],
+                  [8192, [[8192, 1024, 512, 0], [256, 128, 64, 32], [16, 8, 4, 2], [0, 0, 0, 0]]],
+                ];
+                for (const [m, b] of boardsByMax) {{
+                  const cap = Math.max(4, Math.floor(m / 512));
+                  const sp = net.chooseSpawn(b, {{ mode: "balanced_scaled" }});
+                  if (sp.value > cap || b[sp.row][sp.col] !== 0) {{
+                    throw new Error("spawn exceeded cap " + cap + ": " + JSON.stringify(sp));
+                  }}
+                }}
+
+                // 3) Emergency save on 8192 board: only (3,3) empty; 2 & 4 lethal, 8 merges with (3,2)=8
+                const save8Board = [
+                  [2, 16, 32, 64],
+                  [128, 256, 512, 1024],
+                  [2048, 4096, 8192, 16],
+                  [32, 64, 8, 0],
+                ];
+                const save8 = net.chooseSpawn(save8Board, {{
+                  mode: "balanced_scaled",
+                  balanceState: {{ totalSpawns: 20, countFours: 5, counts: {{ 2: 12, 4: 5, 8: 3 }}, credits: {{ 4: -3, 8: -2, 16: -1 }} }},
+                }});
+                if (save8.value !== 8 || save8.row !== 3 || save8.col !== 3) {{
+                  throw new Error("balanced_scaled failed emergency save with 8: " + JSON.stringify(save8));
+                }}
+
+                // 4) 50-move balance check with 4096 tile on board (allowed: [2, 4, 8])
+                let b = [
+                  [4096, 2, 0, 0],
+                  [0, 4, 0, 0],
+                  [0, 0, 0, 0],
+                  [0, 0, 0, 0],
+                ];
+                const bal = {{ totalSpawns: 0, countFours: 0, counts: {{}}, credits: {{}} }};
+                for (let step = 0; step < 50; step++) {{
+                  const mv = net.chooseMove(b, {{ mode: "1ply" }});
+                  if (mv.action < 0) break;
+                  const after = Game2048Logic.slideBoard(b, mv.action);
+                  let maxBefore = 0;
+                  for (let r = 0; r < 4; r++)
+                    for (let c = 0; c < 4; c++)
+                      if (after.board[r][c] > maxBefore) maxBefore = after.board[r][c];
+                  const cap = Math.max(4, Math.floor(maxBefore / 512));
+                  const sp = net.chooseSpawn(after.board, {{ mode: "balanced_scaled", balanceState: bal }});
+                  if (sp.value > cap) {{
+                    throw new Error("step " + step + " exceeded cap " + cap + ": " + sp.value);
+                  }}
+                  for (const v of sp.allowedValues) {{
+                    if (v >= 4) bal.credits[v] = (bal.credits[v] || 0) + sp.probs[v];
+                  }}
+                  if (sp.value >= 4) bal.credits[sp.value] = (bal.credits[sp.value] || 0) - 1;
+                  bal.counts[sp.value] = (bal.counts[sp.value] || 0) + 1;
+                  bal.totalSpawns++;
+                  if (sp.value === 4) bal.countFours++;
+                  b = Game2048Logic.cloneBoard(after.board);
+                  b[sp.row][sp.col] = sp.value;
+                }}
+                const r4 = (bal.counts[4] || 0) / bal.totalSpawns;
+                const r8 = (bal.counts[8] || 0) / bal.totalSpawns;
+                if (r4 < 0.03 || r4 > 0.22) {{
+                  throw new Error("balanced_scaled 4 ratio out of range: " + r4);
+                }}
+                if (r8 > 0.10) {{
+                  throw new Error("balanced_scaled 8 ratio too high: " + r8);
+                }}
+                print(JSON.stringify({{ bal: bal, r4: r4, r8: r8 }}));
+                """,
+                encoding="utf-8",
+            )
+            proc = subprocess.run([str(JSC_BIN), str(driver)], capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+            out = json.loads(proc.stdout.strip())
+            print(
+                f"\n  [Balanced scaled] total={out['bal']['totalSpawns']} "
+                f"counts={out['bal']['counts']} "
+                f"(4s={out['r4']*100:.1f}%, 8s={out['r8']*100:.1f}%)",
+                flush=True,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

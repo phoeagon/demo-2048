@@ -268,6 +268,27 @@
     }
   }
 
+  function scaledSpawnDistribution(maxTile) {
+    const maxAllowed = Math.max(4, Math.floor((Number(maxTile) || 0) / 512));
+    const values = [];
+    const raw = [];
+    let v = 2;
+    while (v <= maxAllowed) {
+      values.push(v);
+      if (v === 2) raw.push(0.9);
+      else if (v === 4) raw.push(0.1);
+      else raw.push(raw[raw.length - 1] * 0.25);
+      v *= 2;
+    }
+    let sum = 0;
+    for (let i = 0; i < raw.length; i++) sum += raw[i];
+    const probs = {};
+    for (let i = 0; i < values.length; i++) {
+      probs[values[i]] = raw[i] / sum;
+    }
+    return { values: values, probs: probs, maxAllowed: maxAllowed };
+  }
+
   class Board2048NetJS {
     constructor(meta, weightsFloat32) {
       this.meta = meta;
@@ -656,6 +677,133 @@
         return buildResult(chosen);
       }
 
+      if (mode === "balanced_scaled") {
+        let maxTile = 0;
+        for (let r = 0; r < 4; r++) {
+          for (let c = 0; c < 4; c++) {
+            if (afterBoard[r][c] > maxTile) maxTile = afterBoard[r][c];
+          }
+        }
+        const dist = scaledSpawnDistribution(maxTile);
+        const allowedValues = dist.values;
+        const probs = dist.probs;
+        const credits = balanceState.credits || {};
+
+        const prioritizedEmpty = empty
+          .map(([r, c]) => ({ r: r, c: c, pri: this._cellPriority(afterBoard, r, c) }))
+          .sort((a, b) => b.pri - a.pri);
+        const baseCells =
+          prioritizedEmpty.length <= 8 ? prioritizedEmpty : prioritizedEmpty.slice(0, 8);
+        const topTwoCells = prioritizedEmpty.slice(0, 2);
+
+        const bestByVal = {};
+        let lethalCount = 0;
+        for (let vi = 0; vi < allowedValues.length; vi++) {
+          const val = allowedValues[vi];
+          const cellKeys = new Set();
+          const cellsToCheck = [];
+          const addCell = (r, c) => {
+            const ck = r * 4 + c;
+            if (!cellKeys.has(ck)) {
+              cellKeys.add(ck);
+              cellsToCheck.push([r, c]);
+            }
+          };
+
+          if (val <= 4) {
+            for (let ci = 0; ci < empty.length; ci++) addCell(empty[ci][0], empty[ci][1]);
+          } else if (empty.length <= 8) {
+            for (let ci = 0; ci < empty.length; ci++) addCell(empty[ci][0], empty[ci][1]);
+          } else {
+            for (let ci = 0; ci < baseCells.length; ci++) addCell(baseCells[ci].r, baseCells[ci].c);
+            for (let ci = 0; ci < prioritizedEmpty.length; ci++) {
+              const p = prioritizedEmpty[ci];
+              if (this._hasLineOfSightMatch(afterBoard, p.r, p.c, val)) {
+                addCell(p.r, p.c);
+              }
+            }
+            for (let ci = 0; ci < topTwoCells.length; ci++) {
+              addCell(topTwoCells[ci].r, topTwoCells[ci].c);
+            }
+          }
+
+          let bestForVal = { row: empty[0][0], col: empty[0][1], value: val, score: -Infinity };
+          for (let ci = 0; ci < cellsToCheck.length; ci++) {
+            const r = cellsToCheck[ci][0];
+            const c = cellsToCheck[ci][1];
+            const q = evalCandidate(r, c, val);
+            if (!Number.isFinite(q)) lethalCount++;
+            if (q > bestForVal.score) {
+              bestForVal = { row: r, col: c, value: val, score: q };
+            }
+          }
+          bestByVal[val] = bestForVal;
+        }
+
+        const inDanger = empty.length <= 3 || lethalCount > 0;
+        const best2 = bestByVal[2];
+        let chosen = best2;
+
+        if (!Number.isFinite(best2.score)) {
+          // Emergency save: pick smallest alive tier
+          for (let vi = 1; vi < allowedValues.length; vi++) {
+            const cand = bestByVal[allowedValues[vi]];
+            if (Number.isFinite(cand.score)) {
+              chosen = cand;
+              break;
+            }
+          }
+        } else {
+          // Check payback for any owed tier v >= 4 when safe
+          let bestPayback = null;
+          let bestPaybackCredit = 0;
+          if (!inDanger) {
+            for (let vi = 1; vi < allowedValues.length; vi++) {
+              const val = allowedValues[vi];
+              const cand = bestByVal[val];
+              if (!Number.isFinite(cand.score)) continue;
+              const credit = Number(credits[val]) || 0;
+              const diff = cand.score - best2.score;
+              if (credit >= 0.9 && diff > -0.2 && credit > bestPaybackCredit) {
+                bestPayback = cand;
+                bestPaybackCredit = credit;
+              }
+            }
+          }
+
+          if (bestPayback) {
+            chosen = bestPayback;
+          } else {
+            // Normal / borrowing decision: pick tier with highest surplus above its threshold
+            let bestSurplus = 0;
+            for (let vi = 1; vi < allowedValues.length; vi++) {
+              const val = allowedValues[vi];
+              const cand = bestByVal[val];
+              if (!Number.isFinite(cand.score)) continue;
+              const credit = Number(credits[val]) || 0;
+              const diff = cand.score - best2.score;
+              const tierIdx = Math.max(0, Math.round(Math.log2(val)) - 2);
+              let thresh;
+              if (credit <= -1.5) {
+                thresh = (inDanger ? 0.12 : 0.35) + 0.06 * tierIdx;
+              } else {
+                thresh = (inDanger ? 0.04 : 0.09) + 0.04 * tierIdx - 0.1 * credit;
+              }
+              const surplus = diff - thresh;
+              if (surplus > bestSurplus) {
+                bestSurplus = surplus;
+                chosen = cand;
+              }
+            }
+          }
+        }
+
+        const res = buildResult(chosen);
+        res.probs = probs;
+        res.allowedValues = allowedValues;
+        return res;
+      }
+
       // Mode 3: best_any (spawn any high-value tile maximizing exact 1-ply lookahead Q*)
       const valueSet = new Set([2, 4]);
       let maxTile = 0;
@@ -734,5 +882,6 @@
   root.Board2048Inference = {
     decodeFloat16Buffer: decodeFloat16Buffer,
     Board2048NetJS: Board2048NetJS,
+    scaledSpawnDistribution: scaledSpawnDistribution,
   };
 })(typeof globalThis !== "undefined" ? globalThis : this);

@@ -20,7 +20,7 @@
     runId: 0,
     sessionMoves: 0,
     workerReady: false,
-    balanceState: { totalSpawns: 0, countFours: 0 },
+    balanceState: { totalSpawns: 0, countFours: 0, counts: {}, credits: {} },
     lastSpawn: null,
     lastResult: null,
     statusText: "Loading neural net...",
@@ -112,8 +112,22 @@
 
     const b = state.balanceState;
     if (b.totalSpawns > 0) {
-      const pct = ((100 * b.countFours) / b.totalSpawns).toFixed(1);
-      elSpawnBal.textContent = "4s: " + pct + "% (" + b.countFours + "/" + b.totalSpawns + ")";
+      if (state.hijackMode === "balanced_scaled" && b.counts) {
+        const tiers = Object.keys(b.counts)
+          .map((k) => Number(k))
+          .filter((v) => v >= 4 && b.counts[v] > 0)
+          .sort((a, c) => a - c);
+        if (tiers.length > 0) {
+          elSpawnBal.textContent = tiers
+            .map((v) => v + ": " + ((100 * b.counts[v]) / b.totalSpawns).toFixed(1) + "%")
+            .join(" · ");
+        } else {
+          elSpawnBal.textContent = "4+: 0.0% (0/" + b.totalSpawns + ")";
+        }
+      } else {
+        const pct = ((100 * b.countFours) / b.totalSpawns).toFixed(1);
+        elSpawnBal.textContent = "4s: " + pct + "% (" + b.countFours + "/" + b.totalSpawns + ")";
+      }
     } else {
       elSpawnBal.textContent = "4s: —";
     }
@@ -162,9 +176,28 @@
   }
 
   function resetBalance() {
-    state.balanceState = { totalSpawns: 0, countFours: 0 };
+    state.balanceState = { totalSpawns: 0, countFours: 0, counts: {}, credits: {} };
     state.lastSpawn = null;
     precomputedPlans.clear();
+  }
+
+  function scaledSpawnDistribution(maxTile) {
+    const maxAllowed = Math.max(4, Math.floor((Number(maxTile) || 0) / 512));
+    const values = [];
+    const raw = [];
+    let v = 2;
+    while (v <= maxAllowed) {
+      values.push(v);
+      if (v === 2) raw.push(0.9);
+      else if (v === 4) raw.push(0.1);
+      else raw.push(raw[raw.length - 1] * 0.25);
+      v *= 2;
+    }
+    let sum = 0;
+    for (let i = 0; i < raw.length; i++) sum += raw[i];
+    const probs = {};
+    for (let i = 0; i < values.length; i++) probs[values[i]] = raw[i] / sum;
+    return { values: values, probs: probs, maxAllowed: maxAllowed };
   }
 
   function fallbackSpawn(board) {
@@ -181,6 +214,25 @@
     if (!empty.length) return null;
     if (state.hijackMode === "best_any") {
       return { row: empty[0][0], col: empty[0][1], value: Math.max(4, Math.min(maxTile, 2048)), source: "fallback" };
+    }
+    if (state.hijackMode === "balanced_scaled") {
+      const dist = scaledSpawnDistribution(maxTile);
+      let val = 2;
+      for (let i = 1; i < dist.values.length; i++) {
+        const tier = dist.values[i];
+        if ((Number(state.balanceState.credits[tier]) || 0) >= 0.9) {
+          val = tier;
+          break;
+        }
+      }
+      return {
+        row: empty[0][0],
+        col: empty[0][1],
+        value: val,
+        source: "fallback",
+        probs: dist.probs,
+        allowedValues: dist.values,
+      };
     }
     const bal = 0.1 * state.balanceState.totalSpawns - state.balanceState.countFours;
     const val =
@@ -207,6 +259,8 @@
         balanceState: {
           totalSpawns: state.balanceState.totalSpawns,
           countFours: state.balanceState.countFours,
+          counts: Object.assign({}, state.balanceState.counts),
+          credits: Object.assign({}, state.balanceState.credits),
         },
       });
       if (seq !== state.precomputeSeq || state.hijackMode === "off") return;
@@ -235,7 +289,25 @@
       state.lastSpawn = sp;
       if (sp.value === 2 || sp.value === 4 || state.hijackMode !== "off") {
         state.balanceState.totalSpawns++;
+        state.balanceState.counts[sp.value] = (state.balanceState.counts[sp.value] || 0) + 1;
         if (sp.value === 4) state.balanceState.countFours++;
+        if (state.hijackMode === "balanced_scaled") {
+          const dist =
+            sp.probs && Array.isArray(sp.allowedValues)
+              ? { values: sp.allowedValues, probs: sp.probs }
+              : scaledSpawnDistribution(game.maxTile);
+          for (let i = 0; i < dist.values.length; i++) {
+            const v = dist.values[i];
+            if (v >= 4) {
+              state.balanceState.credits[v] =
+                (Number(state.balanceState.credits[v]) || 0) + dist.probs[v];
+            }
+          }
+          if (sp.value >= 4) {
+            state.balanceState.credits[sp.value] =
+              (Number(state.balanceState.credits[sp.value]) || 0) - 1;
+          }
+        }
       }
       renderPanel();
     },
